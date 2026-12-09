@@ -12,7 +12,7 @@ echo "→ Compilando…"
 echo "→ Instalando a CLI colmeia em $BIN"
 mkdir -p "$BIN"
 ln -sf "$ROOT/cli/colmeia" "$BIN/colmeia"
-chmod +x "$ROOT/cli/colmeia" "$ROOT/cli/colmeia.mjs" "$ROOT/scripts/colmeia"
+chmod +x "$ROOT/cli/colmeia" "$ROOT/cli/bin/colmeia" "$ROOT/scripts/colmeia"
 case ":$PATH:" in
   *":$BIN:"*) ;;
   *) echo "  ⚠  $BIN não está no PATH. Adicione ao ~/.zshrc:  export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;

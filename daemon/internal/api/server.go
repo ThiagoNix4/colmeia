@@ -44,6 +44,7 @@ type Server struct {
 	watch  *notes.Watcher
 	stopUs func()
 
+	titleMu   sync.Mutex // serializa spawn p/ títulos únicos
 	mu        sync.Mutex // estado: ws ativo, presets, UIs, pendentes
 	curWs     string
 	curCwd    string
@@ -105,6 +106,7 @@ func (s *Server) Start() error {
 		return err
 	}
 	s.ln = ln
+	ocReapOrphans()
 	s.cfg.Term.Prune(store.AllCardIDs())
 	s.watch.Watch(s.curWs)
 	s.stopUs = usage.Watch(func(r usage.Report) { s.broadcastUI(Args{"ev": "usage.changed", "report": r}) })
@@ -134,6 +136,7 @@ func (s *Server) Close() {
 		s.stopUs()
 	}
 	s.watch.Close()
+	ocShutdown()
 	_ = os.Remove(s.cfg.SockPath)
 }
 

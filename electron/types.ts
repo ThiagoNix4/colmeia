@@ -101,11 +101,6 @@ export interface NoteCard extends NoteMeta {
   height: number
 }
 
-export interface NotesIndex {
-  workspace: string
-  notes: NoteCard[]
-}
-
 export interface LayoutItem { id: string; x: number; y: number; width: number; height: number }
 
 /** Eventos main -> renderer disparados pela API local */

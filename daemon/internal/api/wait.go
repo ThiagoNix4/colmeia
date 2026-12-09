@@ -21,7 +21,7 @@ var promptRe = regexp.MustCompile(`^(PS [^>]*>|\S*[$%#>])\s*$`)
 var psPromptRe = regexp.MustCompile(`^PS [^>]*>`)
 
 // waitOne espera um card ficar ocioso e classifica: ok | error | exited | timeout.
-func waitOne(t term.Manager, id string, idle, timeout time.Duration) Args {
+func waitOne(t term.Manager, isClaude func(preset string) bool, id string, idle, timeout time.Duration) Args {
 	ok, waited := t.WaitIdle(id, idle, timeout)
 	res := Args{"id": id, "title": id, "seconds": int(waited.Seconds() + 0.5)}
 	info, found := t.Get(id)
@@ -29,8 +29,22 @@ func waitOne(t term.Manager, id string, idle, timeout time.Duration) Args {
 		res["title"] = info.Title
 	}
 	text, _ := t.Read(id, 20)
+	screen, _ := t.ReadScreen(id)
 	last, hasErr := scanTail(text)
 	switch {
+	case found && isClaude(info.Preset) && trustExited(text) && (!found || !info.Alive || endsAtPrompt(text)):
+		res["status"] = "saiu"
+		res["lastLine"] = "claude saiu: pasta não confiável"
+		return res
+	case found && info.Alive && trustDialog(screen):
+		res["status"] = "bloqueado: trust dialog"
+		res["lastLine"] = "accept trust dialog in card " + res["title"].(string)
+		return res
+	case found && info.Alive && openMenu(screen) != "":
+		line := openMenu(screen)
+		res["status"] = "bloqueado: menu (" + line + ")"
+		res["lastLine"] = "answer menu in card " + res["title"].(string)
+		return res
 	case !ok:
 		res["status"] = "timeout"
 	case found && !info.Alive && info.ExitCode != nil:
@@ -86,3 +100,67 @@ func scanTail(text string) (last string, hasErr bool) {
 
 // promptCmdRe: prompt bash/zsh com o comando digitado (user@h:~/x$ make).
 var promptCmdRe = regexp.MustCompile(`^\S+[$%#>]\s+\S`)
+
+// trustDialog: diálogo de confiança de pasta do Claude visível (nunca aceitar sozinho).
+func trustDialog(text string) bool {
+	tail := strings.Join(tailLines(text, 12), "\n")
+	return strings.Contains(tail, "Yes, I trust this folder") || strings.Contains(tail, "Do you trust the files in this folder")
+}
+
+// trustExited: claude recusou iniciar por pasta não confiável.
+func trustExited(text string) bool {
+	return strings.Contains(text, "isn't trusted") || strings.Contains(text, "is not trusted")
+}
+
+// endsAtPrompt: última linha não vazia é prompt de shell.
+func endsAtPrompt(text string) bool {
+	lines := strings.Split(text, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if l := strings.TrimSpace(lines[i]); l != "" {
+			return promptRe.MatchString(l)
+		}
+	}
+	return false
+}
+
+// tailLines: últimas n linhas não vazias (trim) da tela.
+func tailLines(screen string, n int) []string {
+	var tail []string
+	for _, l := range strings.Split(screen, "\n") {
+		if strings.TrimSpace(l) != "" {
+			tail = append(tail, strings.TrimSpace(l))
+		}
+	}
+	if len(tail) > n {
+		tail = tail[len(tail)-n:]
+	}
+	return tail
+}
+
+var optionRowRe = regexp.MustCompile(`^[❯>]?\s*\d+\.\s`)
+
+// openMenu: rodapé de menu interativo nas últimas linhas da tela ("" = nenhum).
+// Claude: rodapé "Enter to confirm/Esc to cancel/↑/↓ to navigate" + linha de opção "N." logo acima.
+// opencode: rodapé "enter select/esc dismiss". Prompt já respondido (saída depois) não casa.
+func openMenu(screen string) string {
+	tail := tailLines(screen, 12)
+	for i := len(tail) - 1; i >= 0 && i >= len(tail)-3; i-- {
+		l := tail[i]
+		for _, m := range []string{"enter select", "esc dismiss"} {
+			if strings.Contains(l, m) {
+				return l
+			}
+		}
+		for _, m := range []string{"Enter to confirm", "Esc to cancel", "↑/↓ to navigate", "↑↓ to navigate"} {
+			if !strings.Contains(l, m) {
+				continue
+			}
+			for _, o := range tail[:i] {
+				if optionRowRe.MatchString(o) {
+					return l
+				}
+			}
+		}
+	}
+	return ""
+}

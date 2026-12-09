@@ -1,2 +1,3 @@
 #!/bin/sh
-exec node "$(dirname "$(readlink -f "$0")")/colmeia.mjs" "$@"
+# Wrapper: executa o binário Go (npm run build:daemon → cli/bin/colmeia).
+exec "$(dirname "$(readlink -f "$0")")/bin/colmeia" "$@"

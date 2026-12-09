@@ -139,6 +139,7 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 		cwd = home
 	}
 	args := shellArgs // unix: -l; windows: -NoLogo
+	ocPass := ""      // OPENCODE_PASSWORD do servidor compartilhado
 	ocConfig := ""    // OPENCODE_CONFIG_CONTENT do card (modelo + instruções do Colmeia), se for opencode
 	agent := false    // card de agente que retoma a própria conversa (sem replay de histórico cru)
 	restartOnReopen := false
@@ -168,6 +169,7 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 			}
 			cmd, ocConfig = opencodeSetup(cmd, os.Getenv("OPENCODE_CONFIG_CONTENT"), filepath.Join(s.cfg.DocsDir, rules), opencodeHelp())
 			cmd = opencodeSessionArg(cmd, func() string { return opencodeSessionFor(in.ID, cwd) }) // depois do setup; run não aceita --session
+			cmd, ocPass = ocUseShared(cmd, ocConfig)                                               // servidor único por config (fallback: --standalone)
 		}
 		if runtime.GOOS == "windows" {
 			// PowerShell: -NoExit mantém o shell após o comando
@@ -218,6 +220,9 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 		if !hasPolicy {
 			env["PSExecutionPolicyPreference"] = "RemoteSigned"
 		}
+	}
+	if ocPass != "" {
+		env["OPENCODE_PASSWORD"] = ocPass
 	}
 	if ocConfig != "" {
 		env["OPENCODE_CONFIG_CONTENT"] = ocConfig

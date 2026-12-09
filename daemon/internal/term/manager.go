@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +18,9 @@ import (
 
 	"github.com/charmbracelet/x/vt"
 )
+
+// Linhas de scrollback do emulador (manter igual ao TerminalNode.tsx).
+const scrollbackLines = 1500
 
 const historySeparator = "\r\n\x1b[2m[sessão anterior encerrada]\x1b[0m\r\n"
 
@@ -29,6 +33,7 @@ type session struct {
 	emu        *vt.Emulator
 	cols, rows int
 	bracketed  bool
+	enterTimer *time.Timer // Enter pendente do último Send
 	ring       []byte
 	alive      bool
 	exitCode   *int
@@ -191,7 +196,7 @@ func (m *mgr) spawn(r SpawnReq, seed []byte) (*session, error) {
 	track(proc.Pid())
 	spawnMu.RUnlock()
 	emu := vt.NewEmulator(cols, rows)
-	emu.SetScrollbackSize(5000)
+	emu.SetScrollbackSize(scrollbackLines)
 	s := &session{
 		req: r, meta: Info{ID: r.ID, Preset: r.Preset, Title: r.Title, Cwd: cwd},
 		ptmx: ptmx, proc: proc, emu: emu, cols: cols, rows: rows,
@@ -500,6 +505,9 @@ func (m *mgr) Send(id, text string, enter bool) bool {
 	if !alive {
 		return false
 	}
+	if enter { // \n final viraria quebra de linha no TUI em vez de submit
+		text = strings.TrimRight(text, "\r\n")
+	}
 	if m.sendPaced(id, text, bracketed, enter) { // só conhost antigo (Windows 10); nos demais é no-op
 		return true
 	}
@@ -507,11 +515,28 @@ func (m *mgr) Send(id, text string, enter bool) bool {
 	if bracketed && containsNL(text) {
 		payload = "\x1b[200~" + text + "\x1b[201~"
 	}
+	s.mu.Lock()
+	if s.enterTimer != nil && s.enterTimer.Stop() { // Enter pendente do envio anterior: dispara já, em ordem
+		s.enterTimer = nil
+		s.mu.Unlock()
+		_ = m.Write(id, []byte("\r"))
+	} else {
+		s.mu.Unlock()
+	}
 	if m.Write(id, []byte(payload)) != nil {
 		return false
 	}
 	if enter {
-		time.AfterFunc(250*time.Millisecond, func() { _ = m.Write(id, []byte("\r")) })
+		// Enter em escrita separada, após o TUI processar o paste (mais tempo p/ textos longos)
+		d := 250*time.Millisecond + min(time.Duration(len(text))*time.Millisecond/8, 1250*time.Millisecond)
+		s.mu.Lock()
+		s.enterTimer = time.AfterFunc(d, func() {
+			s.mu.Lock()
+			s.enterTimer = nil
+			s.mu.Unlock()
+			_ = m.Write(id, []byte("\r"))
+		})
+		s.mu.Unlock()
 	}
 	return true
 }
@@ -689,6 +714,22 @@ func (m *mgr) Read(id string, lines int) (string, error) {
 		res += l
 	}
 	return res, nil
+}
+
+// ReadScreen: só o viewport atual do emulador.
+func (m *mgr) ReadScreen(id string) (string, error) {
+	s := m.get(id)
+	if s == nil {
+		return "", fmt.Errorf("card não encontrado: %s", id)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w := s.emu.Width()
+	var out []string
+	for y := 0; y < s.emu.Height(); y++ {
+		out = append(out, rowText(w, func(x int) string { return cellStr(s.emu.CellAt(x, y)) }))
+	}
+	return strings.Join(out, "\n"), nil
 }
 
 func (m *mgr) WaitIdle(id string, idle, timeout time.Duration) (bool, time.Duration) {
