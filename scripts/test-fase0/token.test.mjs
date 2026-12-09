@@ -7,13 +7,13 @@ const env0 = isolate()
 const { startApiServer } = await import('../../electron/apiServer.ts')
 const { tokenFor } = await import('../../electron/auth.ts')
 const run = promisify(execFile)
-const cli = new URL('../../cli/colmeia.mjs', import.meta.url).pathname
+const cli = new URL('../../cli/colmeia', import.meta.url).pathname
 
 test('CLI: from sem token / token ruim rejeitado; token válido ok', async () => {
   const server = startApiServer(env0.sock, fakeCtx())
   await new Promise((r) => server.once('listening', r))
   const base = { PATH: process.env.PATH, COLMEIA_SOCK: env0.sock }
-  const go = (extra) => run('node', [cli, 'list', '--json'], { env: { ...base, ...extra } }).then(
+  const go = (extra) => run(cli, ['list', '--json'], { env: { ...base, ...extra } }).then(
     (r) => ({ ok: true, out: r.stdout }), (e) => ({ ok: false, err: e.stderr }))
   const none = await go({ COLMEIA_CARD_ID: 'a' })
   const bad = await go({ COLMEIA_CARD_ID: 'a', COLMEIA_TOKEN: tokenFor('b') }) // token de outro card

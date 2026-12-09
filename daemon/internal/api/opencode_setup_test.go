@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -9,7 +10,8 @@ import (
 // Instruções do Colmeia vão para a configuração (prompt de sistema), nunca como mensagem inicial.
 func TestOpencodeSetup(t *testing.T) {
 	help2 := "  --standalone   Run with a private server\n  --prompt string"
-	cmd, cfg := opencodeSetup("opencode -m opencode/hy4-flash-free", `{"theme":"x"}`, `C:\app\docs\ORCHESTRATOR.md`, help2)
+	rules := filepath.Join("app", "docs", "ORCHESTRATOR.md")
+	cmd, cfg := opencodeSetup("opencode -m opencode/hy4-flash-free", `{"theme":"x"}`, rules, help2)
 	if cmd != "opencode mini --standalone -m opencode/hy4-flash-free" {
 		t.Fatalf("cmd = %q", cmd)
 	}
@@ -18,11 +20,11 @@ func TestOpencodeSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	ins, _ := got["instructions"].([]any)
-	if got["theme"] != "x" || len(ins) != 1 || ins[0] != "C:/app/docs/ORCHESTRATOR.md" {
+	if got["theme"] != "x" || len(ins) != 1 || ins[0] != "app/docs/ORCHESTRATOR.md" {
 		t.Fatalf("config = %s", cfg)
 	}
 	// reaplicar não duplica a instrução
-	if _, again := opencodeSetup("opencode", cfg, `C:\app\docs\ORCHESTRATOR.md`, help2); strings.Count(again, "ORCHESTRATOR") != 1 {
+	if _, again := opencodeSetup("opencode", cfg, rules, help2); strings.Count(again, "ORCHESTRATOR") != 1 {
 		t.Fatalf("instrução duplicada: %s", again)
 	}
 	// opencode 1.x (sem --standalone, com -m): comando intacto, só instruções

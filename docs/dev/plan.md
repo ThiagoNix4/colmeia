@@ -16,5 +16,5 @@ Files: manager prompt source (claude-manager preset, see store.go:158-183 / spaw
 - Keep text short, same style/language as existing.
 Done: texts consistent with §1 command names.
 
-## §3 Verificador (haiku): go test ./..., npx tsc --noEmit, node --check cli/colmeia.mjs.
+## §3 Verificador (haiku): go test ./..., npx tsc --noEmit, go vet ./cmd/colmeia.
 ## §4 Revisor (opus): git diff of §1+§2.

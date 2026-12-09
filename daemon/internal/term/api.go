@@ -55,6 +55,7 @@ type Manager interface {
 	List() []Info
 	Get(id string) (Info, bool)
 	Read(id string, lines int) (string, error)
+	ReadScreen(id string) (string, error) // só a tela visível (sem scrollback)
 	WaitIdle(id string, idle, timeout time.Duration) (idleOK bool, waited time.Duration)
 	ShellPids() map[int]string
 	// Subscribe: assinante externo (UI). Canal limitado; se encher, descarta e depois emite "resync".

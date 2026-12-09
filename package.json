@@ -1,6 +1,6 @@
 {
   "name": "colmeia",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Canvas espacial de terminais para orquestrar IAs",
   "author": {
     "name": "Thiago",
@@ -10,17 +10,18 @@
   "license": "MIT",
   "main": "out/main/main.js",
   "bin": {
-    "colmeia": "cli/colmeia.mjs"
+    "colmeia": "cli/colmeia"
   },
   "scripts": {
     "dev": "electron-vite dev -- --ozone-platform-hint=auto",
     "build": "electron-vite build && npm run build:daemon",
     "build:daemon:win": "node scripts/build-daemon-win.mjs",
-    "build:daemon": "cd daemon && go build -o ../out/colmeiad ./cmd/colmeiad",
+    "build:daemon": "cd daemon && go build -o ../out/colmeiad ./cmd/colmeiad && go build -o ../cli/bin/colmeia ./cmd/colmeia",
     "start": "electron-vite preview -- --ozone-platform-hint=auto",
     "dist": "npm run build && electron-builder --linux",
     "dist:win": "electron-vite build && npm run build:daemon:win && electron-builder --win portable nsis --x64",
-    "install-app": "bash scripts/install.sh"
+    "install-app": "bash scripts/install.sh",
+    "test": "cd daemon && go test ./... && cd .. && node scripts/test-fase0/run.mjs"
   },
   "build": {
     "appId": "dev.colmeia.app",
@@ -45,7 +46,8 @@
         "!out/colmeiad.exe",
         "!out/conpty.dll",
         "!out/OpenConsole.exe",
-        "!out/conpty.version"
+        "!out/conpty.version",
+        "!cli/colmeia.exe"
       ],
       "target": [
         "AppImage",
@@ -58,7 +60,9 @@
     },
     "win": {
       "files": [
-        "!out/colmeiad"
+        "!out/colmeiad",
+        "!cli/colmeia",
+        "!cli/bin"
       ],
       "icon": "assets/icon.png",
       "target": [
