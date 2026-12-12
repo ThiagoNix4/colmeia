@@ -7,7 +7,8 @@ export type CardData = {
   title: string
   cwd: string
   model?: string
-  status: 'starting' | 'running' | 'exited'
+  noHibernate?: boolean
+  status: 'starting' | 'running' | 'exited' | 'hibernated'
   exitCode: number | null
 }
 export type CardNode = Node<CardData, 'terminal'>
@@ -59,7 +60,7 @@ interface State {
   removeEdge: (id: string) => void
   reverseEdge: (id: string) => void
   setEdgeMode: (id: string, mode: EdgeMode) => void
-  addCard: (card: { id: string; preset: string; title: string; cwd: string; model?: string }, pos: { x: number; y: number }, size?: { width?: number; height?: number }) => void
+  addCard: (card: { id: string; preset: string; title: string; cwd: string; model?: string; noHibernate?: boolean }, pos: { x: number; y: number }, size?: { width?: number; height?: number }) => void
   removeCard: (id: string) => void
   patchCard: (id: string, patch: Partial<CardData>) => void
   addNote: (note: NoteCard, pos: { x: number; y: number }) => void
@@ -185,7 +186,7 @@ export const useStore = create<State>((set, get) => ({
       width: size?.width || CARD_W,
       height: size?.height || CARD_H,
       dragHandle: '.card-header',
-      data: { preset: card.preset, title: card.title, cwd: card.cwd, ...(card.model ? { model: card.model } : {}), status: 'starting', exitCode: null }
+      data: { preset: card.preset, title: card.title, cwd: card.cwd, ...(card.model ? { model: card.model } : {}), ...(card.noHibernate ? { noHibernate: true } : {}), status: 'starting', exitCode: null }
     }
     set({ nodes: [...get().nodes.map((n) => ({ ...n, selected: false })), { ...node, selected: true }] })
   },
@@ -244,6 +245,7 @@ export function toWorkspace(s: State, viewport?: Workspace['viewport']): Workspa
   return {
     name: s.workspace,
     cwd: s.cwd,
+    root: s.cwd, // pasta do projeto: o daemon lê root (senão cwd legado)
     viewport,
     // notas ficam no índice próprio do main, não no Workspace.cards
     cards: s.nodes
@@ -253,6 +255,7 @@ export function toWorkspace(s: State, viewport?: Workspace['viewport']): Workspa
         preset: n.data.preset,
         title: n.data.title,
         cwd: n.data.cwd,
+        ...(n.data.noHibernate ? { noHibernate: true } : {}),
         ...(n.data.model ? { model: n.data.model } : {}),
         x: n.position.x,
         y: n.position.y,

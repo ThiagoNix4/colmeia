@@ -77,3 +77,66 @@ func TestKillRemovesHistory(t *testing.T) {
 		t.Fatal("sessão ainda existe")
 	}
 }
+
+func TestHibernateWake(t *testing.T) {
+	m, dir := spawnSh(t)
+	ch, cancel := m.SubscribeAll()
+	defer cancel()
+	m.Send("c1", "echo old-$((1+2))", true)
+	for i := 0; i < 60; i++ {
+		if out, _ := m.Read("c1", 20); strings.Contains(out, "old-3") {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	before, _ := m.Get("c1")
+	if err := m.Hibernate("c1"); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := m.Get("c1")
+	if !info.Hibernated || info.Alive || info.Pid != 0 {
+		t.Fatalf("stub: %+v", info)
+	}
+	if m.Write("c1", []byte("x")) == nil || m.Send("c1", "x", true) {
+		t.Fatal("escrita em hibernado deve falhar")
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatal(err)
+	}
+	hib := false
+	for drain := true; drain; {
+		select {
+		case e := <-ch:
+			if e.Kind == "exit" {
+				t.Fatal("hibernar não emite exit")
+			}
+			hib = hib || e.Kind == "hibernated"
+		case <-time.After(300 * time.Millisecond):
+			drain = false
+		}
+	}
+	if !hib {
+		t.Fatal("sem evento hibernated")
+	}
+	req := SpawnReq{ID: "c1", Command: testShell(), Args: testShellArgs(), Cwd: dir, Cols: 80, Rows: 24}
+	if _, st, err := m.Ensure(req); err != nil || !st.Hibernated {
+		t.Fatalf("ensure em stub não acorda: %+v %v", st, err)
+	}
+	if err := m.Wake(req); err != nil {
+		t.Fatal(err)
+	}
+	replay, after, err := m.Ensure(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.Alive || after.Hibernated || after.Pid == before.Pid || !strings.Contains(replay, "old-3") {
+		t.Fatalf("wake: %+v replay=%q", after, replay)
+	}
+	if err := m.Hibernate("c1"); err != nil {
+		t.Fatal(err)
+	}
+	_ = m.Kill("c1")
+	if _, ok := m.Get("c1"); ok {
+		t.Fatal("kill deve remover o stub")
+	}
+}

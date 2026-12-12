@@ -14,6 +14,7 @@ import (
 	"colmeia/daemon/internal/links"
 	"colmeia/daemon/internal/notes"
 	"colmeia/daemon/internal/store"
+	"colmeia/daemon/internal/term"
 	"colmeia/daemon/internal/usage"
 )
 
@@ -62,6 +63,7 @@ func (s *Server) attach(c *conn, a Args) (any, error) {
 	if !c.ui.Load() {
 		c.ui.Store(true)
 		s.uis = append(s.uis, c)
+		s.focused, s.focusAt = nil, time.Time{} // nova UI: foco desconhecido até o primeiro card.focus
 	}
 	s.mu.Unlock()
 	log.Printf("ui.attach (origem=%d)", c.origin)
@@ -99,10 +101,17 @@ func decode(v any, out any) error {
 }
 
 func (s *Server) handleUI(cmd string, a Args) (any, error) {
-	t := s.cfg.Term
+	t := term.Manager(waker{s.cfg.Term, s})
 	id, _ := a["id"].(string)
 	ws, _ := a["ws"].(string)
 	switch cmd {
+	case "ws.root.get", "ws.root.set":
+		return s.wsRootCmd("", cmd, a)
+	case "card.hibernate", "card.wake", "hibernate.get", "hibernate.set":
+		return s.hibernateCmd("", cmd, a)
+	case "card.focus":
+		s.cardFocus(a)
+		return nil, nil
 	case "pty.ensure":
 		var in spawnIn
 		if err := decode(a["req"], &in); err != nil || in.ID == "" {
@@ -117,6 +126,9 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 		}
 		s.mu.Lock()
 		s.attachAt[in.ID] = time.Now()
+		if info.Alive && time.Since(info.Created) < time.Minute {
+			s.seedBaseLater(in.ID)
+		}
 		if _, ok := s.cardWs[in.ID]; !ok {
 			s.cardWs[in.ID] = s.curWs
 		}
@@ -144,6 +156,13 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 			data = daReplyRe.ReplaceAllString(data, "")
 		}
 		if data == "" {
+			return nil, nil
+		}
+		s.mu.Lock()
+		_, queued := s.wq[id] // ainda drenando: nova entrada entra na fila (ordem)
+		s.mu.Unlock()
+		if info, ok := s.cfg.Term.Get(id); queued || (ok && info.Hibernated) {
+			s.queueWrite(id, []byte(data)) // acorda fora da fila ordenada da conexão
 			return nil, nil
 		}
 		_ = t.Write(id, []byte(data))
@@ -182,7 +201,15 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 		out := []string{}
 		if arr, ok := a["ids"].([]any); ok {
 			for _, v := range arr {
-				if x, ok := v.(string); ok && t.Send(x, text, true) {
+				x, ok := v.(string)
+				if ok {
+					if info, found := s.cfg.Term.Get(x); found && info.Hibernated {
+						go t.Send(x, text, true) // waker acorda; não trava a conexão
+						out = append(out, x)
+						continue
+					}
+				}
+				if ok && t.Send(x, text, true) {
 					out = append(out, x)
 				}
 			}
@@ -223,7 +250,7 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 		isNew := !store.WorkspaceExists(name)
 		w := store.LoadWorkspace(name)
 		s.mu.Lock()
-		s.curCwd, s.curWs = store.WorkspaceCwd(w), store.WorkspaceName(w)
+		s.curCwd, s.curWs = store.WorkspaceRoot(w), store.WorkspaceName(w)
 		cur := s.curWs
 		s.mu.Unlock()
 		s.syncCards(cur, w)
@@ -239,7 +266,7 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 			return nil, errors.New("parâmetro obrigatório: ws")
 		}
 		s.mu.Lock()
-		s.curCwd = store.WorkspaceCwd(w)
+		s.curCwd = store.WorkspaceRoot(w)
 		s.curWs = store.WorkspaceName(w)
 		cur := s.curWs
 		s.mu.Unlock()

@@ -53,6 +53,46 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
   const removeCard = useStore((s) => s.removeCard)
   const { setCenter } = useReactFlow()
   const [editing, setEditing] = useState(false)
+  const statusRef = useRef(data.status)
+  statusRef.current = data.status
+  const openedRef = useRef(false)
+  const wantWebglRef = useRef(false)
+  const syncWebglRef = useRef<() => void>(() => {})
+  const typedRef = useRef<string[]>([])
+  const waking = useRef(false)
+
+  // Acorda o card hibernado: mantém o xterm (scrollback); o main refaz o replay; o digitado vai depois
+  const wake = async () => {
+    if (waking.current || statusRef.current !== 'hibernated') return
+    waking.current = true
+    try {
+      const res = await window.canvas.pty.wake(id)
+      if (res) patchCard(id, { status: res.info.alive ? 'running' : 'exited', exitCode: res.info.exitCode })
+      const buf = typedRef.current.splice(0).join('')
+      if (buf) window.canvas.pty.write(id, buf)
+    } finally {
+      waking.current = false
+    }
+  }
+  const wakeRef = useRef(wake)
+  wakeRef.current = wake
+
+  // eventos de hibernação/retomada
+  useEffect(() => {
+    const o1 = window.canvas.pty.onHibernated((cid) => cid === id && patchCard(id, { status: 'hibernated' }))
+    const o2 = window.canvas.pty.onWoke((cid) => cid === id && patchCard(id, { status: 'running' }))
+    return () => {
+      o1()
+      o2()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id])
+
+  // WebGL só no card selecionado/ativo
+  useEffect(() => {
+    wantWebglRef.current = !!selected
+    syncWebglRef.current()
+  }, [selected, data.status])
 
   // Monta o xterm uma vez por card
   useEffect(() => {
@@ -67,21 +107,37 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
       theme: THEME
     })
     termRef.current = term
+    let webgl: WebglAddon | null = null
+    // master switch: localStorage colmeia.webgl; os demais cards usam o renderer DOM
+    const syncWebgl = () => {
+      const want = USE_WEBGL && openedRef.current && wantWebglRef.current && statusRef.current !== 'hibernated'
+      if (want && !webgl) {
+        try {
+          const w = new WebglAddon()
+          w.onContextLoss(() => {
+            w.dispose()
+            if (webgl === w) webgl = null
+          })
+          term.loadAddon(w)
+          webgl = w
+        } catch {
+          /* sem WebGL: usa o renderer DOM */
+        }
+      } else if (!want && webgl) {
+        webgl.dispose()
+        webgl = null
+      }
+    }
+    syncWebglRef.current = syncWebgl
+    const typed = typedRef.current
     const fit = new FitAddon()
     term.loadAddon(fit)
     let disposed = false
     const opened = fontReady.then(() => {
       if (disposed) return
       term.open(host)
-      if (USE_WEBGL) {
-        try {
-          const webgl = new WebglAddon()
-          webgl.onContextLoss(() => webgl.dispose())
-          term.loadAddon(webgl)
-        } catch {
-          /* sem WebGL: usa o renderer DOM */
-        }
-      }
+      openedRef.current = true
+      syncWebgl()
     })
 
     // Ctrl+Shift+C / Ctrl+Shift+V
@@ -110,7 +166,14 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
       },
       (code) => patchCard(id, { status: 'exited', exitCode: code })
     )
-    const onInput = term.onData((d) => window.canvas.pty.write(id, d))
+    const onInput = term.onData((d) => {
+      if (statusRef.current === 'hibernated') {
+        typed.push(d) // digitado enquanto acorda: enviado depois do replay
+        wakeRef.current()
+        return
+      }
+      window.canvas.pty.write(id, d)
+    })
 
     const doFit = () => {
       if (disposed || !host.clientWidth || !host.clientHeight) return
@@ -146,7 +209,7 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
         ready = true
         for (const c of pendingChunks.splice(0)) term.write(c)
         patchCard(id, {
-          status: info.alive ? 'running' : 'exited',
+          status: info.hibernated ? 'hibernated' : info.alive ? 'running' : 'exited',
           exitCode: info.exitCode,
           cwd: info.cwd
         })
@@ -165,6 +228,8 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
       ro.disconnect()
       onInput.dispose()
       unsub()
+      webgl?.dispose()
+      syncWebglRef.current = () => {}
       term.dispose()
       termRef.current = null
     }
@@ -210,7 +275,7 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
 
   return (
     <>
-    <div className={`card ${selected ? 'selected' : ''}`} style={{ ['--accent' as string]: color }}>
+    <div className={`card ${selected ? 'selected' : ''} ${data.status === 'hibernated' ? 'hibernated' : ''}`} style={{ ['--accent' as string]: color }}>
       <NodeResizer isVisible={selected} minWidth={360} minHeight={200} lineClassName="resize-line" handleClassName="resize-handle" />
       <div className="card-header" onDoubleClick={(e) => e.target === e.currentTarget && focusCard()}>
         <span className="dot" />
@@ -235,7 +300,7 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
           {basename(data.cwd)}
         </span>
         <span className={`status ${data.status}`}>
-          {data.status === 'exited' ? `saiu ${data.exitCode ?? ''}` : data.status === 'starting' ? 'iniciando' : 'ativo'}
+          {data.status === 'exited' ? `saiu ${data.exitCode ?? ''}` : data.status === 'starting' ? 'iniciando' : data.status === 'hibernated' ? '💤 hibernado' : 'ativo'}
         </span>
         <span className="spacer" />
         <code className="card-id" title="ID para a CLI colmeia">
@@ -244,6 +309,20 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
         <button className="icon nodrag" title="Focar (zoom 100%)" onClick={focusCard}>
           ⌖
         </button>
+        <button
+          className={`icon nodrag ${data.noHibernate ? 'on' : ''}`}
+          title={data.noHibernate ? 'Não hibernar (ligado)' : 'Permitir hibernar por ociosidade'}
+          onClick={() => patchCard(id, { noHibernate: !data.noHibernate })}
+        >
+          zZ
+        </button>
+        <button
+          className={`icon nodrag ${data.noHibernate ? 'on' : ''}`}
+          title={data.noHibernate ? 'Nunca hibernar (ligado)' : 'Permitir hibernar por ociosidade'}
+          onClick={() => patchCard(id, { noHibernate: !data.noHibernate })}
+        >
+          zZ
+        </button>
         <button className="icon nodrag" title="Reiniciar" onClick={restart}>
           ↻
         </button>
@@ -251,7 +330,10 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
           ×
         </button>
       </div>
-      <div className="term-host nodrag nowheel nopan" ref={hostRef} onMouseDown={() => termRef.current?.focus()} />
+      <div className="term-host nodrag nowheel nopan" ref={hostRef} onMouseDown={() => {
+        termRef.current?.focus()
+        void wakeRef.current()
+      }} />
     </div>
     <Ports />
     </>

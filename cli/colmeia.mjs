@@ -61,6 +61,8 @@ const HELP = `colmeia — controla o Colmeia
   colmeia unlink <a> <b>                        remove a conexão entre dois cards
   colmeia focus <id>                            centraliza o card na tela
   colmeia kill <id>                             fecha o card (mata a sessão)
+  colmeia workspace root [<pasta>]              mostra/define a pasta do projeto do workspace (define: Manager)
+  colmeia hibernate <id> / wake <id>            encerra o processo do agente mantendo a conversa / retoma
   colmeia sessions                              lista os cards e se têm sessão persistente (daemon)
   colmeia detach <id>                           tira o card da tela mantendo a sessão viva (não é kill)
   colmeia screenshot [arquivo.png]              captura a janela do canvas
@@ -498,6 +500,19 @@ async function main() {
       return
     case 'focus':
       await call('focus', { id: pos[0] })
+      return
+    case 'workspace': {
+      if (pos[0] !== 'root') throw new Error('uso: colmeia workspace root [<pasta>]')
+      const r = pos[1] != null
+        ? await call('ws.root.set', { path: pos[1] === '' ? '' : path.resolve(pos[1]) })
+        : await call('ws.root.get')
+      console.log(r.root ? `${r.root}${r.exists ? '' : '  (não existe)'}` : `(sem pasta; efetiva: ${r.effective})`)
+      return
+    }
+    case 'hibernate':
+    case 'wake':
+      if (!pos[0]) throw new Error(`uso: colmeia ${cmd} <id>`)
+      await call(cmd === 'wake' ? 'card.wake' : 'card.hibernate', { id: pos[0] })
       return
     case 'kill':
       await call('kill', { id: pos[0] })

@@ -22,12 +22,23 @@ const api = {
     send: (ids: string[], text: string): Promise<string[]> => ipcRenderer.invoke('pty:send', ids, text),
     list: (): Promise<CardInfo[]> => ipcRenderer.invoke('pty:list'),
     onData: (cb: (id: string, data: string) => void) => on('pty:data', cb),
-    onExit: (cb: (id: string, code: number) => void) => on('pty:exit', cb)
+    onExit: (cb: (id: string, code: number) => void) => on('pty:exit', cb),
+    onHibernated: (cb: (id: string) => void) => on('pty:hibernated', cb),
+    onWoke: (cb: (id: string) => void) => on('pty:woke', cb),
+    /** Acorda um card hibernado: replay completo (ring + separador). */
+    wake: (id: string): Promise<{ replay: string; info: CardInfo } | null> => ipcRenderer.invoke('pty:wake', id),
+    /** Card focado + visíveis (não hibernam). */
+    focus: (id: string, visible: string[]) => ipcRenderer.send('card:focus', id, visible)
   },
   app: {
     info: (): Promise<{ socketPath: string; presetsPath: string; home: string }> => ipcRenderer.invoke('app:info'),
     newId: (): Promise<string> => ipcRenderer.invoke('app:newId'),
     pickDir: (current?: string): Promise<string | null> => ipcRenderer.invoke('dialog:pickDir', current),
+    onRootChanged: (cb: (root: string) => void) => on('ws:rootChanged', cb),
+    hibernate: {
+      get: (): Promise<{ min: number }> => ipcRenderer.invoke('hibernate:get'),
+      set: (min: number): Promise<{ min: number }> => ipcRenderer.invoke('hibernate:set', min)
+    },
     onCanvasEvent: (cb: (ev: CanvasEvent) => void) => on('canvas:event', cb),
     /** O main pede um flush do workspace antes de fechar. Responder com flushed(). */
     onFlush: (cb: () => void) => on('app:flush', cb),

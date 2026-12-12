@@ -42,10 +42,11 @@ type cardInfo struct {
 	Pid        *int   `json:"pid"`
 	Persistent bool   `json:"persistent"`
 	Linked     *bool  `json:"linked,omitempty"`
+	Hibernated bool   `json:"hibernated,omitempty"`
 }
 
 func toCard(i term.Info) cardInfo {
-	c := cardInfo{ID: i.ID, Preset: i.Preset, Title: i.Title, Cwd: i.Cwd, Alive: i.Alive, ExitCode: i.ExitCode, Persistent: i.Persistent}
+	c := cardInfo{ID: i.ID, Preset: i.Preset, Title: i.Title, Cwd: i.Cwd, Alive: i.Alive, ExitCode: i.ExitCode, Persistent: i.Persistent, Hibernated: i.Hibernated}
 	if i.Pid > 0 {
 		p := i.Pid
 		c.Pid = &p
@@ -317,9 +318,13 @@ func numArg(a Args, k string, def float64) float64 {
 
 // handleCLI: comandos do CLI (nomes/args/resultados/erros idênticos ao apiServer.ts).
 func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
-	t := s.cfg.Term
+	t := term.Manager(waker{s.cfg.Term, s})
 	ws := s.callerWs(from)
 	switch cmd {
+	case "ws.root.get", "ws.root.set":
+		return s.wsRootCmd(from, cmd, a)
+	case "card.hibernate", "card.wake", "hibernate.get":
+		return s.hibernateCmd(from, cmd, a)
 	case "ping":
 		s.mu.Lock()
 		av := s.cfg.AppVersion
@@ -507,6 +512,7 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		s.seedBaseLater(id)
 		s.setCardWs(id, s.workspace())
 		card := Args{"id": id, "preset": presetID, "title": title, "cwd": info.Cwd}
 		if model != "" {

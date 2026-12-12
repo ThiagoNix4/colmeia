@@ -34,6 +34,10 @@ export default function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCre
   useEffect(() => {
     window.canvas.app.info().then((i) => setHome(i.home)).catch(() => {})
   }, [])
+  const [hib, setHib] = useState(0)
+  useEffect(() => {
+    window.canvas.app.hibernate.get().then((r) => setHib(r.min)).catch(() => {})
+  }, [])
   const workspace = useStore((s) => s.workspace)
   const workspaces = useStore((s) => s.workspaces)
   const count = useStore((s) => s.nodes.filter((n) => n.type === 'terminal').length)
@@ -124,7 +128,21 @@ export default function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCre
 
       <UsageMeter />
 
-      <button className="ghost cwd-btn" onClick={pickDir} title="Pasta usada pelos novos cards">
+      <select
+        className="ghost"
+        value={hib}
+        title="Hibernar agentes ociosos (libera RAM; a conversa é retomada ao voltar)"
+        onChange={(e) => window.canvas.app.hibernate.set(Number(e.target.value)).then((r) => setHib(r.min)).catch(() => {})}
+      >
+        <option value={0}>💤 off</option>
+        {[5, 15, 30, 60].map((m) => (
+          <option key={m} value={m}>
+            💤 {m} min
+          </option>
+        ))}
+      </select>
+
+      <button className="ghost cwd-btn" onClick={pickDir} title="Pasta do projeto (vale para cards novos/reiniciados; reinicie os cards para aplicar)">
         📁 {shortenHome(cwd, home)}
       </button>
 

@@ -45,3 +45,4 @@ Você é um worker num card do Colmeia, comandado pelo Gerente. Faça só a sua 
 - Ligado à nota `Handoff`: ao terminar algo relevante, `colmeia note append Handoff "<card>: done X (arquivo:linha) → state ✓/✗ → next Y"`. Uma linha, sem colar código.
 - Ao começar com `Handoff` ligada: leia antes e continue dali, não refaça.
 - Regras em memória/notas sobre o Gerente (Manager) não valem para você; rode os comandos que sua tarefa pede.
+- Pasta do projeto = `$COLMEIA_WORKSPACE_ROOT` (`colmeia workspace root`); cards novos nascem nela.

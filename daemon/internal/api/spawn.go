@@ -130,17 +130,10 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 		}
 	}
 	shell, shellArgs := term.DefaultShell()
-	cwd := in.Cwd
-	home, _ := os.UserHomeDir()
-	if cwd == "" {
-		cwd = home
-	}
-	if err := os.MkdirAll(cwd, 0o755); err != nil {
-		cwd = home
-	}
-	args := shellArgs // unix: -l; windows: -NoLogo
-	ocConfig := ""    // OPENCODE_CONFIG_CONTENT do card (modelo + instruções do Colmeia), se for opencode
-	agent := false    // card de agente que retoma a própria conversa (sem replay de histórico cru)
+	cwd := s.resolveCwd(in.Cwd) // card → raiz do workspace → $HOME
+	args := shellArgs           // unix: -l; windows: -NoLogo
+	ocConfig := ""              // OPENCODE_CONFIG_CONTENT do card (modelo + instruções do Colmeia), se for opencode
+	agent := false              // card de agente que retoma a própria conversa (sem replay de histórico cru)
 	restartOnReopen := false
 	if in.Model == "" {
 		s.mu.Lock()
@@ -196,6 +189,9 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 	}
 	env["TERM"], env["COLORTERM"] = "xterm-256color", "truecolor"
 	env["COLMEIA_CARD_ID"], env["COLMEIA_CARD_TITLE"] = in.ID, in.Title
+	if r := s.root(); r != "" {
+		env["COLMEIA_WORKSPACE_ROOT"] = r
+	}
 	env["COLMEIA_SOCK"], env["COLMEIA_TOKEN"] = s.cfg.SockPath, auth.TokenFor(in.ID)
 	// Windows: a chave é "Path"; sobrescreve a existente (sem duplicar por caixa)
 	pathKey := "PATH"

@@ -499,6 +499,72 @@ func EdgesOf(ws Workspace) []Edge {
 func WorkspaceName(ws Workspace) string { return asStr(ws["name"]) }
 func WorkspaceCwd(ws Workspace) string  { return asStr(ws["cwd"]) }
 
+// WorkspaceRoot: pasta do projeto = `root`, senão o legado `cwd`, senão "".
+func WorkspaceRoot(ws Workspace) string {
+	if r := asStr(ws["root"]); r != "" {
+		return r
+	}
+	return asStr(ws["cwd"])
+}
+
+// SetWorkspaceRoot grava `root` (vazio = limpa) sem mexer em `cwd`.
+func SetWorkspaceRoot(name, root string) error {
+	return Mutate(name, func(ws Workspace) {
+		if root == "" {
+			delete(ws, "root")
+		} else {
+			ws["root"] = root
+		}
+	})
+}
+
+// CardFlag: flag booleana persistida no registro do card (ex.: noHibernate).
+func CardFlag(cardID, key string) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	for _, n := range listWs() {
+		for _, c := range cardsOf(readDisk(filepath.Join(wsDir(), n+".json"))) {
+			if asStr(c["id"]) == cardID {
+				b, _ := c[key].(bool)
+				return b
+			}
+		}
+	}
+	return false
+}
+
+var cfgMu sync.Mutex
+
+func configFile() string { return filepath.Join(configDir(), "config.json") }
+
+// HibernateMin: minutos de ociosidade para hibernar (0 = desligado). Global, em config.json.
+func HibernateMin() int {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	var m map[string]any
+	if b, err := os.ReadFile(configFile()); err == nil && json.Unmarshal(b, &m) == nil {
+		if f, ok := m["hibernateMin"].(float64); ok && f > 0 {
+			return int(f)
+		}
+	}
+	return 0
+}
+
+// SetHibernateMin grava a configuração preservando as outras chaves.
+func SetHibernateMin(n int) error {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	n = max(n, 0)
+	m := map[string]any{}
+	if b, err := os.ReadFile(configFile()); err == nil {
+		_ = json.Unmarshal(b, &m)
+	}
+	m["hibernateMin"] = n
+	_ = os.MkdirAll(configDir(), 0o755)
+	b, _ := json.MarshalIndent(m, "", "  ")
+	return writeDurable(configFile(), b)
+}
+
 // WorkspaceExists: já há arquivo (ou .bak) em disco para o nome (vazio = último, assume que existe).
 func WorkspaceExists(name string) bool {
 	if name == "" {

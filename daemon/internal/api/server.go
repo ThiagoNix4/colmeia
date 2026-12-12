@@ -46,7 +46,11 @@ type Server struct {
 
 	mu        sync.Mutex // estado: ws ativo, presets, UIs, pendentes
 	curWs     string
-	curCwd    string
+	curCwd    string              // raiz do workspace ativo (root, senão cwd legado)
+	focused   map[string]bool     // cards focados/visíveis na UI (não hibernam)
+	focusAt   time.Time           // último card.focus recebido (zero = UI nunca informou)
+	base      map[string]int      // baseline de descendentes por card (sweeper)
+	wq        map[string][][]byte // entrada da UI aguardando o card acordar
 	presets   []store.Preset
 	uis       []*conn
 	pendingUI map[string]*pendingReq
@@ -85,12 +89,12 @@ type conn struct {
 }
 
 func New(cfg Config) *Server {
-	s := &Server{cfg: cfg, pendingUI: map[string]*pendingReq{}, pending: map[string]*chunk{}, cardWs: store.CardWorkspaces(), attachAt: map[string]time.Time{}, cardModel: map[string]string{}, done: make(chan struct{})}
+	s := &Server{cfg: cfg, pendingUI: map[string]*pendingReq{}, pending: map[string]*chunk{}, cardWs: store.CardWorkspaces(), attachAt: map[string]time.Time{}, cardModel: map[string]string{}, wq: map[string][][]byte{}, done: make(chan struct{})}
 	s.presets = store.LoadPresets()
 	ws := store.LoadWorkspace("")
-	s.curWs, s.curCwd = store.WorkspaceName(ws), store.WorkspaceCwd(ws)
+	s.curWs, s.curCwd = store.WorkspaceName(ws), store.WorkspaceRoot(ws)
 	links.SetEdges(links.FromStore(store.EdgesOf(ws)))
-	s.piper = links.NewPiper(cfg.Term)
+	s.piper = links.NewPiper(waker{cfg.Term, s})
 	s.edges = links.NewEdgeTracker()
 	s.watch = notes.NewWatcher(func(id string, mtime float64) {
 		s.emit(Args{"type": "note-changed", "id": id, "mtime": mtime})
@@ -109,7 +113,9 @@ func (s *Server) Start() error {
 	s.watch.Watch(s.curWs)
 	s.stopUs = usage.Watch(func(r usage.Report) { s.broadcastUI(Args{"ev": "usage.changed", "report": r}) })
 	ch, cancel := s.cfg.Term.SubscribeAll() // nunca descarta data/exit
-	s.cancel = cancel
+	stop := make(chan struct{})
+	s.cancel = func() { cancel(); close(stop) }
+	go s.sweeper(stop)
 	go s.pump(ch)
 	go func() {
 		for {
@@ -202,7 +208,7 @@ func (s *Server) serve(nc net.Conn) {
 // Mantém ordem estrita só em pty.write/resize/send, ws.*, links.set, presets.*.
 func isSlow(cmd string) bool {
 	switch cmd {
-	case "wait", "screenshot", "pty.kill", "pty.killAll", "pty.detachAll", "app.flush", "usage.get", "usage.setSettings":
+	case "wait", "card.wake", "screenshot", "pty.kill", "pty.killAll", "pty.detachAll", "app.flush", "usage.get", "usage.setSettings":
 		return true
 	}
 	return false // notes.* fica em ordem (N4)
@@ -390,6 +396,9 @@ func (s *Server) pumpOne(ev term.Event) {
 			s.sendData(ev.ID, rest.off, rest.data)
 		}
 		s.broadcastUI(Args{"ev": "pty.exit", "id": ev.ID, "code": ev.Code})
+	case "hibernated":
+		s.dropPending(ev.ID)
+		s.broadcastUI(Args{"ev": "pty.hibernated", "id": ev.ID})
 	case "resync":
 		// assinante atrasado: descarta o pendente e manda a UI reidratar (ensure → replay)
 		s.dropPending(ev.ID)

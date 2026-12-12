@@ -1,0 +1,348 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"colmeia/daemon/internal/store"
+	"colmeia/daemon/internal/term"
+)
+
+// ---- raiz do workspace ----
+
+// root: pasta do projeto do workspace ativo ("" se não definida).
+func (s *Server) root() string { s.mu.Lock(); defer s.mu.Unlock(); return s.curCwd }
+
+func isDir(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}
+
+func under(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// resolveCwd: cwd do card (se existe; só cria se estiver dentro da raiz) → raiz do workspace → $HOME.
+// Nunca cria a raiz (typo geraria pastas lixo).
+func (s *Server) resolveCwd(cwd string) string {
+	return resolveCwdIn(cwd, s.root())
+}
+
+func resolveCwdIn(cwd, root string) string {
+	if cwd != "" {
+		if isDir(cwd) {
+			return cwd
+		}
+		if root != "" && isDir(root) && under(root, cwd) && os.MkdirAll(cwd, 0o755) == nil {
+			return cwd
+		}
+	}
+	if root != "" {
+		if isDir(root) {
+			return root
+		}
+		log.Printf("raiz do workspace inexistente (%s): usando HOME", root)
+	}
+	home, _ := os.UserHomeDir()
+	return home
+}
+
+// wsRootCmd: ws.root.get / ws.root.set (set: UI ou Manager).
+func (s *Server) wsRootCmd(from, cmd string, a Args) (any, error) {
+	if cmd == "ws.root.set" {
+		if from != "" {
+			if i, ok := s.cfg.Term.Get(from); !ok || i.Preset != store.ManagerID {
+				return nil, errors.New("ws.root.set: só o Manager ou a UI")
+			}
+		}
+		p, _ := a["path"].(string)
+		p = strings.TrimSpace(p)
+		if p != "" {
+			if !filepath.IsAbs(p) {
+				return nil, fmt.Errorf("caminho precisa ser absoluto: %s", p)
+			}
+			p = filepath.Clean(p)
+			if !isDir(p) {
+				return nil, fmt.Errorf("pasta inexistente: %s", p)
+			}
+		}
+		ws := s.workspace()
+		if err := store.SetWorkspaceRoot(ws, p); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		s.curCwd = store.WorkspaceRoot(store.LoadWorkspace(ws))
+		s.mu.Unlock()
+		s.broadcastUI(Args{"ev": "ws.changed", "root": p})
+	}
+	r := s.root()
+	return Args{"root": r, "effective": s.resolveCwd(""), "exists": r == "" || isDir(r)}, nil
+}
+
+// ---- hibernação ----
+
+// waker: Manager que acorda cards hibernados antes de Send/Write/Key (nenhum texto se perde).
+type waker struct {
+	term.Manager
+	s *Server
+}
+
+func (w waker) Send(id, text string, enter bool) bool {
+	if w.s.wake(id) != nil {
+		return false
+	}
+	return w.Manager.Send(id, text, enter)
+}
+
+func (w waker) Write(id string, data []byte) error {
+	if err := w.s.wake(id); err != nil {
+		return err
+	}
+	return w.Manager.Write(id, data)
+}
+
+func (w waker) Key(id, key string) error {
+	if err := w.s.wake(id); err != nil {
+		return err
+	}
+	return w.Manager.Key(id, key)
+}
+
+// wake: se o card está hibernado, remonta o comando (token/env novos, --resume) e espera ficar pronto.
+func (s *Server) wake(id string) error { return s.wakeN(id, true) }
+
+// wakeN: notify=false quando a UI que pediu (ela mesma refaz o replay).
+func (s *Server) wakeN(id string, notify bool) error {
+	t := s.cfg.Term
+	info, ok := t.Get(id)
+	if !ok || !info.Hibernated {
+		return nil
+	}
+	if err := t.Wake(s.buildSpawn(spawnIn{ID: id, Preset: info.Preset, Title: info.Title, Cwd: info.Cwd})); err != nil {
+		return err
+	}
+	if notify {
+		s.broadcastUI(Args{"ev": "pty.woke", "id": id})
+	}
+	t.WaitIdle(id, 1500*time.Millisecond, 10*time.Second)
+	s.setBase(id, t.Descendants(id)) // árvore recém-subida = baseline do card
+	return nil
+}
+
+// card.focus: a UI informa o card focado e os visíveis (nunca hibernam).
+func (s *Server) cardFocus(a Args) {
+	focus := map[string]bool{}
+	if id, _ := a["id"].(string); id != "" {
+		focus[id] = true
+	}
+	if arr, ok := a["visible"].([]any); ok {
+		for _, v := range arr {
+			if x, ok := v.(string); ok {
+				focus[x] = true
+			}
+		}
+	}
+	s.mu.Lock()
+	s.focused, s.focusAt = focus, time.Now()
+	s.mu.Unlock()
+}
+
+func (s *Server) isAgent(i term.Info) bool {
+	if i.Preset == "" {
+		return false
+	}
+	s.mu.Lock()
+	for _, p := range s.presets {
+		if p.ID == i.Preset {
+			s.mu.Unlock()
+			return isResumableAgent(p)
+		}
+	}
+	s.mu.Unlock()
+	return false
+}
+
+// hibernateSweep: hiberna agentes ociosos há ≥ min minutos (um passe).
+func (s *Server) hibernateSweep(min int) {
+	if min <= 0 {
+		return
+	}
+	t := s.cfg.Term
+	s.mu.Lock()
+	focused, reported := s.focused, !s.focusAt.IsZero()
+	s.mu.Unlock()
+	if !reported && len(s.uiConns()) > 0 {
+		return // UI aberta que ainda não informou o foco (app antigo): não arrisca hibernar o card visto
+	}
+	infos := t.List()
+	base := s.baseMap()
+	for _, i := range infos { // baseline de todo agente vivo a cada passe (antes do teste de ociosidade)
+		if i.Alive && !i.Hibernated && s.isAgent(i) {
+			n := t.Descendants(i.ID)
+			if b, ok := base[i.ID]; !ok || n < b {
+				base[i.ID] = n
+			}
+		}
+	}
+	for _, i := range infos {
+		if !i.Alive || i.Hibernated || focused[i.ID] || i.Preset == store.ManagerID || !s.isAgent(i) {
+			continue
+		}
+		if time.Since(i.LastActive) < time.Duration(min)*time.Minute || store.CardFlag(i.ID, "noHibernate") {
+			continue
+		}
+		// guarda: processos novos além do baseline (build longo, servidor) = card ocupado
+		if t.Descendants(i.ID) > base[i.ID] {
+			continue
+		}
+		if err := t.Hibernate(i.ID); err != nil {
+			log.Printf("hibernar %s: %v", i.ID, err)
+		} else {
+			s.dropBase(i.ID)
+		}
+	}
+}
+
+func (s *Server) sweeper(stop <-chan struct{}) {
+	tk := time.NewTicker(time.Minute)
+	defer tk.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-tk.C:
+			s.hibernateSweep(store.HibernateMin())
+		}
+	}
+}
+
+// hibernateCmd: card.hibernate / card.wake / hibernate.get / hibernate.set (UI e Manager).
+func (s *Server) hibernateCmd(from, cmd string, a Args) (any, error) {
+	switch cmd {
+	case "hibernate.get":
+		return Args{"min": store.HibernateMin()}, nil
+	case "hibernate.set":
+		if from != "" {
+			return nil, errors.New("hibernate.set: só a UI")
+		}
+		n := int(numArg(a, "min", 0))
+		if err := store.SetHibernateMin(n); err != nil {
+			return nil, err
+		}
+		return Args{"min": store.HibernateMin()}, nil
+	}
+	id, err := s.resolveCard(a["id"])
+	if err != nil {
+		return nil, err
+	}
+	if from != "" {
+		if i, ok := s.cfg.Term.Get(from); !ok || i.Preset != store.ManagerID {
+			return nil, errors.New(cmd + ": só o Manager ou a UI")
+		}
+		if err := s.need(from, id); err != nil {
+			return nil, err
+		}
+	}
+	if cmd == "card.wake" {
+		return Args{"id": id, "woke": true}, s.wakeN(id, from != "")
+	}
+	if err := s.cfg.Term.Hibernate(id); err != nil {
+		return nil, err
+	}
+	s.dropBase(id)
+	return Args{"id": id, "hibernated": true}, nil
+}
+
+// isResumableAgent: só claude/opencode retomam a conversa (--resume/--session); demais nunca hibernam.
+func isResumableAgent(p store.Preset) bool {
+	switch p.Tool {
+	case "claude", "opencode":
+		return true
+	case "":
+		f := strings.Fields(p.Command)
+		if len(f) == 0 {
+			return false
+		}
+		b := strings.ToLower(filepath.Base(f[0]))
+		b = strings.TrimSuffix(strings.TrimSuffix(b, ".exe"), ".cmd")
+		return b == "claude" || b == "opencode"
+	}
+	return false
+}
+
+// queueWrite: entrada da UI para card hibernado — acorda em segundo plano (sem travar o fluxo
+// ordenado da conexão) e entrega depois, na ordem.
+func (s *Server) queueWrite(id string, data []byte) {
+	s.mu.Lock()
+	q, busy := s.wq[id]
+	s.wq[id] = append(q, data)
+	s.mu.Unlock()
+	if busy {
+		return
+	}
+	go func() {
+		_ = s.wakeN(id, true)
+		for {
+			s.mu.Lock()
+			q := s.wq[id]
+			if len(q) == 0 {
+				delete(s.wq, id)
+				s.mu.Unlock()
+				return
+			}
+			d := q[0]
+			s.wq[id] = q[1:]
+			s.mu.Unlock()
+			_ = s.cfg.Term.Write(id, d)
+		}
+	}()
+}
+
+// baseline de processos descendentes por card (guarda contra hibernar durante build longo).
+// map compartilhado: protegido por s.mu em baseMap/setBase/dropBase (sweeper é a única goroutine que itera).
+func (s *Server) baseMap() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.base == nil {
+		s.base = map[string]int{}
+	}
+	return s.base
+}
+
+func (s *Server) setBase(id string, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.base == nil {
+		s.base = map[string]int{}
+	}
+	s.base[id] = n
+}
+
+func (s *Server) dropBase(id string) {
+	s.mu.Lock()
+	delete(s.base, id)
+	s.mu.Unlock()
+}
+
+// seedBaseLater: baseline de um card recém-criado (antes de qualquer build), se ainda não houver.
+func (s *Server) seedBaseLater(id string) {
+	time.AfterFunc(15*time.Second, func() {
+		s.mu.Lock()
+		_, has := s.base[id]
+		s.mu.Unlock()
+		if !has {
+			s.setBase(id, s.cfg.Term.Descendants(id))
+		}
+	})
+}
+
+func (w waker) Kill(id string) error {
+	w.s.dropBase(id)
+	return w.Manager.Kill(id)
+}

@@ -89,3 +89,9 @@ func TestCardModelPersisted(t *testing.T) {
 		t.Fatalf("nope=%q", got)
 	}
 }
+
+func TestWorkspaceRootFallback(t *testing.T) {
+	if WorkspaceRoot(Workspace{"cwd": "/c", "root": "/r"}) != "/r" || WorkspaceRoot(Workspace{"cwd": "/c"}) != "/c" || WorkspaceRoot(Workspace{}) != "" {
+		t.Fatal("ordem root > cwd > vazio")
+	}
+}

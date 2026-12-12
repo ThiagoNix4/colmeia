@@ -36,6 +36,7 @@ type session struct {
 	lastIn     time.Time
 	histTimer  *time.Timer
 	removed    bool
+	hibernated bool // processo encerrado por ociosidade (stub: ring/emu/título ficam)
 	done       chan struct{}
 	total      int64 // bytes emitidos no fluxo (inclui a semente do replay)
 	created    time.Time
@@ -100,6 +101,14 @@ func (s *session) info() Info {
 	i.ExitCode = s.exitCode
 	i.Persistent = true // o daemon sobrevive ao app
 	i.Created = s.created
+	i.Hibernated = s.hibernated
+	i.LastActive = s.lastOut
+	if s.lastIn.After(i.LastActive) {
+		i.LastActive = s.lastIn
+	}
+	if s.hibernated {
+		i.ExitCode = nil
+	}
 	if s.alive && s.proc != nil {
 		i.Pid = s.proc.Pid()
 	} else {
@@ -113,6 +122,9 @@ func (m *mgr) Ensure(r SpawnReq) (string, Info, error) {
 	l.Lock()
 	defer l.Unlock()
 	if s := m.get(r.ID); s != nil {
+		if s.isHibernated() { // stub: só devolve ring + Hibernated; acordar é explícito (Wake)
+			return s.snapshot()
+		}
 		if r.FreshBefore.IsZero() || !s.created.Before(r.FreshBefore) {
 			if r.Cols > 0 && r.Rows > 0 {
 				m.Resize(r.ID, r.Cols, r.Rows)
@@ -249,7 +261,7 @@ func (m *mgr) readLoop(s *session) {
 	s.mu.Lock()
 	s.alive = false
 	s.exitCode = &code
-	removed := s.removed
+	removed := s.removed || s.hibernated // hibernação não anuncia exit
 	s.mu.Unlock()
 	m.flush(s)
 	close(s.done)
@@ -472,12 +484,105 @@ func (m *mgr) restart(id string, with *SpawnReq) error {
 	return err
 }
 
+const hibernateSeparator = "\r\n\x1b[2m[hibernado — retomando a conversa]\x1b[0m\r\n"
+
+func (s *session) isHibernated() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hibernated
+}
+
+// Hibernate: grava o histórico, encerra o processo sem evento exit e mantém o stub.
+func (m *mgr) Hibernate(id string) error {
+	l := m.idLock(id)
+	l.Lock()
+	defer l.Unlock()
+	s := m.get(id)
+	if s == nil {
+		return fmt.Errorf("card não encontrado: %s", id)
+	}
+	s.mu.Lock()
+	if !s.alive || s.hibernated {
+		s.mu.Unlock()
+		return fmt.Errorf("card não está ativo: %s", id)
+	}
+	s.hibernated = true // antes do terminate: readLoop não emite exit
+	s.mu.Unlock()
+	m.flush(s)
+	s.terminate()
+	select { // só anuncia com o readLoop encerrado (senão um flush tardio sobrescreve o histórico novo)
+	case <-s.done:
+	case <-time.After(3 * time.Second):
+		s.mu.Lock()
+		s.hibernated = false // não trava o card: segue vivo e ainda aceita Write/Wake
+		s.mu.Unlock()
+		return fmt.Errorf("hibernar %s: processo não encerrou", id)
+	}
+	m.emit(Event{Kind: "hibernated", ID: id})
+	return nil
+}
+
+// Wake: recria o processo de um stub hibernado (semente = ring). No-op se o card não está hibernado.
+func (m *mgr) Wake(r SpawnReq) error {
+	l := m.idLock(r.ID)
+	l.Lock()
+	defer l.Unlock()
+	s := m.get(r.ID)
+	if s == nil || !s.isHibernated() {
+		return nil
+	}
+	return m.wakeLocked(s, r)
+}
+
+// wakeLocked: exige idLock. Troca o stub por uma sessão nova semeada com o ring antigo.
+func (m *mgr) wakeLocked(s *session, r SpawnReq) error {
+	select {
+	case <-s.done:
+	case <-time.After(5 * time.Second):
+		return fmt.Errorf("card ainda encerrando: %s", r.ID)
+	}
+	s.mu.Lock()
+	cols, rows, title := s.cols, s.rows, s.meta.Title
+	seed := append(append([]byte(nil), s.ring...), hibernateSeparator...)
+	s.removed = true // sem flush/exit do stub; o histórico é do card (não apagar)
+	s.mu.Unlock()
+	m.mu.Lock()
+	delete(m.ss, r.ID)
+	m.mu.Unlock()
+	s.closeEmu()
+	r.FreshBefore = time.Time{}
+	r.Cols, r.Rows, r.Title = cols, rows, title
+	_, err := m.spawn(r, seed)
+	return err
+}
+
+func (m *mgr) Descendants(id string) int {
+	s := m.get(id)
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	pid, alive := 0, s.alive
+	if s.proc != nil {
+		pid = s.proc.Pid()
+	}
+	s.mu.Unlock()
+	if !alive || pid == 0 {
+		return 0
+	}
+	return descendants(pid)
+}
+
 func (m *mgr) Write(id string, data []byte) error {
 	s := m.get(id)
 	if s == nil {
 		return fmt.Errorf("card não encontrado: %s", id)
 	}
 	s.mu.Lock()
+	if s.hibernated {
+		s.mu.Unlock()
+		return fmt.Errorf("card hibernado: %s", id)
+	}
 	if !s.alive {
 		s.mu.Unlock()
 		return fmt.Errorf("card encerrado: %s", id)
