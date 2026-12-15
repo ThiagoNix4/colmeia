@@ -21,6 +21,7 @@
     "dist": "npm run build && electron-builder --linux",
     "dist:win": "electron-vite build && npm run build:daemon:win && electron-builder --win portable nsis --x64",
     "install-app": "bash scripts/install.sh",
+    "typecheck": "tsc --noEmit -p .",
     "test": "cd daemon && go test ./... && cd .. && node scripts/test-fase0/run.mjs"
   },
   "build": {

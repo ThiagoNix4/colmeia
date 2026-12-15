@@ -1,0 +1,75 @@
+# CI: a cada push e pull request, confere o daemon/CLI (Go) no Linux e no Windows
+# e o app (TypeScript + build do Electron). Não empacota nem publica (isso é o release.yml).
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: daemon
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+
+      - name: Formatação (gofmt)
+        if: runner.os == 'Linux'
+        run: |
+          bad=$(gofmt -l .)
+          if [ -n "$bad" ]; then echo "Rode gofmt -w nestes arquivos:"; echo "$bad"; exit 1; fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test -count=1 ./...
+
+      - name: Build daemon + CLI
+        run: |
+          go build -o ${{ runner.temp }}/colmeiad${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/colmeiad
+          go build -o ${{ runner.temp }}/colmeia${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/colmeia
+
+  app:
+    name: App (TypeScript + Electron build)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Dependências
+        run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+      - name: Checagem de tipos
+        run: npm run typecheck
+
+      - name: Build (electron-vite)
+        run: npx electron-vite build

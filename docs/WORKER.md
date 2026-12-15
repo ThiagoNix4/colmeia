@@ -38,6 +38,7 @@ Você é um worker num card do Colmeia, comandado pelo Gerente. Faça só a sua 
 - Ao escrever em nota: inglês telegráfico (sem artigos, `chave: valor`, `→ ✓ ✗`). Nota é para outros agents → só inglês.
 - Sua memória = notas; a conversa será limpa (`clear`) quando o Gerente terminar com você. Comece com `colmeia note ls`, leia só a nota relevante, use `rg` nos arquivos de nota, nunca despeje tudo.
 - Ao terminar: aprendeu algo caro/reutilizável → `colmeia note append <nota> "..."` (1–2 linhas telegráficas), depois `RESUMO:`.
+- Windows PowerShell 5.1: não use pipe (`... | colmeia note append <nota> -`), ele manda ASCII e perde acentos/✓✗. Passe o texto como argumento ou rode antes `$OutputEncoding = [Text.UTF8Encoding]::new($false)`.
 - Dúvida de uso: `colmeia <cmd> --help`. Inventário curto: `colmeia agents --short`.
 - Sem link, o comando falha com `sem link: ...`: avise o Gerente em vez de insistir.
 

@@ -491,6 +491,9 @@ func (m *mgr) restart(id string, with *SpawnReq) error {
 
 const hibernateSeparator = "\r\n\x1b[2m[hibernado — retomando a conversa]\x1b[0m\r\n"
 
+// hibernateWait: quanto Hibernate espera o readLoop encerrar antes de desistir (var: testes encurtam).
+var hibernateWait = 3 * time.Second
+
 func (s *session) isHibernated() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -517,7 +520,7 @@ func (m *mgr) Hibernate(id string) error {
 	s.terminate()
 	select { // só anuncia com o readLoop encerrado (senão um flush tardio sobrescreve o histórico novo)
 	case <-s.done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(hibernateWait):
 		s.mu.Lock()
 		s.hibernated = false // não trava o card: segue vivo e ainda aceita Write/Wake
 		s.mu.Unlock()
