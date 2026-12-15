@@ -140,7 +140,7 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 			s.cardWs[in.ID] = s.curWs
 		}
 		s.mu.Unlock()
-		return Args{"replay": replay, "offset": info.Offset, "info": toCard(info)}, nil
+		return Args{"replay": stripTermQueries(replay), "offset": info.Offset, "info": toCard(info)}, nil
 	case "pty.restart":
 		// remonta o comando: a sessão do agente pode já existir (--session-id → --resume)
 		if info, ok := t.Get(id); ok && info.Preset != "" {
