@@ -3,6 +3,7 @@ package keyring
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -16,6 +17,10 @@ func TestKeyringRoundtrip(t *testing.T) {
 	name := fmt.Sprintf("colmeia-test:%d", time.Now().UnixNano())
 	secret := "segredo-de-teste-1234567890"
 	if err := Set(name, secret); err != nil {
+		if runtime.GOOS != "windows" {
+			// Linux/macOS de CI: o binário existe mas não há sessão de cofre (sem D-Bus/login).
+			t.Skipf("cofre do sistema sem sessão: %v", err)
+		}
 		t.Fatalf("Set: %v", err)
 	}
 	got, err := Get(name)
