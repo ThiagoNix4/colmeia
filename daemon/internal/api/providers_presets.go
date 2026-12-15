@@ -208,3 +208,52 @@ func (s *Server) providersPresetsSet(from, id string, models []string) (Args, er
 	s.emit(Args{"type": "presets", "list": list}) // fora do lock: emit pega s.mu
 	return Args{"presets": order, "removed": removed, "skipped": skipped}, nil
 }
+
+// providersPresetAdd: cria (ou devolve) UM preset do Hub para provider+modelo, sem mexer
+// nos demais presets. Nunca sobrescreve um preset não-Hub (do usuário).
+func (s *Server) providersPresetAdd(from, id, model string) (Args, error) {
+	if from != "" {
+		return nil, errors.New("providers.preset.add: só a UI")
+	}
+	if !knownProvider(id) {
+		return nil, fmt.Errorf("provider desconhecido: %s", id)
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return nil, errors.New("parâmetro obrigatório: model")
+	}
+	if id == "opencode" {
+		if err := store.ValidOpencodeModel(model); err != nil {
+			return nil, err
+		}
+	}
+	p := hubPreset(id, model)
+
+	s.mu.Lock()
+	for _, cur := range s.presets {
+		if cur.ID != p.ID {
+			continue
+		}
+		if cur.Hub && cur.Tool == id {
+			// já é um preset do Hub deste provider: mantém como está.
+			s.mu.Unlock()
+			return Args{"preset": p.ID, "created": false}, nil
+		}
+		// não-Hub (do usuário): não sobrescreve.
+		s.mu.Unlock()
+		if cur.Tool == id && cur.Model == model {
+			return Args{"preset": cur.ID, "created": false}, nil
+		}
+		return nil, errors.New("já existe um agente com esse id")
+	}
+	out := append(append([]store.Preset(nil), s.presets...), p) // cópia: não escreve no array de s.presets
+	list, err := store.SavePresets(store.UserMaps(out))
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	s.presets = list
+	s.mu.Unlock()
+	s.emit(Args{"type": "presets", "list": list}) // fora do lock: emit pega s.mu
+	return Args{"preset": p.ID, "created": true}, nil
+}

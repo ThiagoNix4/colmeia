@@ -390,6 +390,13 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 			return nil, errors.New("parâmetro obrigatório: models")
 		}
 		return s.providersPresetsSet("", id, models)
+	case "providers.preset.add":
+		id, err := str(a["id"], "id")
+		if err != nil {
+			return nil, err
+		}
+		model, _ := a["model"].(string)
+		return s.providersPresetAdd("", id, model)
 	case "providers.key.status":
 		id, err := str(a["id"], "id")
 		if err != nil {

@@ -76,6 +76,14 @@ trabalhadores para claude (`store.WorkerCommand(model)`) e comandos simples para
 opencode (`opencode mini -m <model>`) e codex (`codex -m <model>`); sempre
 `keepShell:true` e cor por provider (claude `#98c379`, opencode `#61afef`, codex `#56b6c2`).
 
+### Escolha de agente (tela "Novo agente")
+
+`providers.preset.add {id, model}` (só `handleUI`) → `{preset, created}`. Cria o preset do Hub
+para um modelo, ou devolve o já existente (mesmo id do Hub, ou preset comum com a mesma
+ferramenta e modelo) sem duplicar. Modelo vazio, provider desconhecido ou modelo opencode
+inválido → erro. A UI abre o card com o preset devolvido. A lista de providers da tela também
+é preenchida pelo evento `providers.changed`, para não depender só da resposta da chamada.
+
 ## CLI: `colmeia providers [--short] [--json] [--refresh]`
 
 - `--refresh` chama `providers.refresh`, senão `providers.list`.

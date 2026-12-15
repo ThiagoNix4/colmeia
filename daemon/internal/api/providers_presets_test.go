@@ -203,3 +203,112 @@ func TestHubModelsUnknownID(t *testing.T) {
 		t.Fatal("provider desconhecido deveria dar erro")
 	}
 }
+
+func TestPresetAddCreates(t *testing.T) {
+	s := newProviderServer(t)
+	r, err := s.providersPresetAdd("", "claude", "sonnet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r["preset"] != "claude-sonnet" || r["created"] != true {
+		t.Fatalf("resp = %+v", r)
+	}
+	p := presetByID(t, s, "claude-sonnet")
+	if !p.Hub || p.Tool != "claude" || p.Model != "sonnet" {
+		t.Fatalf("preset = %+v", p)
+	}
+}
+
+func TestPresetAddIdempotentKeepsOthers(t *testing.T) {
+	s := newProviderServer(t)
+	if _, err := s.providersPresetsSet("", "claude", []string{"sonnet", "haiku"}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.providersPresetAdd("", "claude", "sonnet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r["preset"] != "claude-sonnet" || r["created"] != false {
+		t.Fatalf("resp = %+v", r)
+	}
+	// não removeu os demais presets do Hub do mesmo provider
+	_ = presetByID(t, s, "claude-haiku")
+	// sem duplicata
+	n := 0
+	for _, p := range s.presets {
+		if p.ID == "claude-sonnet" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("claude-sonnet duplicado: %d", n)
+	}
+}
+
+func TestPresetAddKeepsUserPreset(t *testing.T) {
+	s := newProviderServer(t)
+	// agente do usuário ocupa o id "claude-sonnet" (mesma ferramenta/modelo)
+	user := addUserPreset(t, s, "Claude sonnet", "sonnet")
+	if user.ID != "claude-sonnet" {
+		t.Fatalf("id = %q", user.ID)
+	}
+	r, err := s.providersPresetAdd("", "claude", "sonnet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r["preset"] != "claude-sonnet" || r["created"] != false {
+		t.Fatalf("resp = %+v", r)
+	}
+	got := presetByID(t, s, "claude-sonnet")
+	if got.Hub {
+		t.Fatal("preset do usuário foi sobrescrito pelo Hub")
+	}
+}
+
+func TestPresetAddErrorsOnNonHubCollision(t *testing.T) {
+	s := newProviderServer(t)
+	// id "claude-sonnet" ocupado por um preset do usuário de outra ferramenta/modelo
+	s.mu.Lock()
+	list, err := store.SavePresets(store.UserMaps(append(s.presets, store.Preset{
+		ID: "claude-sonnet", Label: "Claude sonnet", Command: "opencode mini -m opencode-go/x",
+		Color: "#e8b04a", KeepShell: true, Tool: "opencode", Model: "opencode-go/x",
+	})))
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.presets = list
+	s.mu.Unlock()
+	if _, err := s.providersPresetAdd("", "claude", "sonnet"); err == nil {
+		t.Fatal("colisão com preset não-Hub deveria dar erro")
+	}
+}
+
+func TestPresetAddRejectsFrom(t *testing.T) {
+	s := newProviderServer(t)
+	if _, err := s.providersPresetAdd("card-1", "claude", "sonnet"); err == nil {
+		t.Fatal("from != \"\" deve ser rejeitado")
+	}
+}
+
+func TestPresetAddRejectsInvalidOpencodeModel(t *testing.T) {
+	s := newProviderServer(t)
+	if _, err := s.providersPresetAdd("", "opencode", "sonnet"); err == nil {
+		t.Fatal("modelo opencode inválido deveria dar erro")
+	}
+}
+
+func TestPresetAddRejectsEmptyModel(t *testing.T) {
+	s := newProviderServer(t)
+	if _, err := s.providersPresetAdd("", "claude", ""); err == nil {
+		t.Fatal("modelo vazio deveria dar erro")
+	}
+}
+
+func TestPresetAddRejectsUnknownProvider(t *testing.T) {
+	s := newProviderServer(t)
+	if _, err := s.providersPresetAdd("", "gemini", "x"); err == nil {
+		t.Fatal("provider desconhecido deveria dar erro")
+	}
+}

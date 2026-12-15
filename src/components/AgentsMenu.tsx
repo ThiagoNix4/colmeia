@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
-import type { AgentTool, Preset } from '../../electron/types'
+import type { AgentTool, Preset, ProviderModel } from '../../electron/types'
+import AgentPicker from './AgentPicker'
 
 interface Props {
   onNewCard: (presetId: string) => void
@@ -62,10 +63,18 @@ const emptyDraft = (): Draft => ({
   id: null, label: '', tool: 'claude', model: '', command: buildCommand('claude', '', true), color: COLORS[0], keepShell: true, rules: true, manual: false, args: ''
 })
 
+const toolLabel = (tool: AgentTool) => TOOLS.find((t) => t.id === tool)?.label ?? tool
+// nome padrão quando o usuário deixa o campo vazio (ex.: "Claude Code sonnet").
+const defaultName = (tool: AgentTool, model: string) => {
+  const m = model.trim()
+  return m ? `${toolLabel(tool)} ${m}` : toolLabel(tool)
+}
+
 export default function AgentsMenu({ onNewCard }: Props) {
   const presets = useStore((s) => s.presets)
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<Draft | null>(null)
+  const [picker, setPicker] = useState(false)
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const root = useRef<HTMLDivElement>(null)
@@ -78,7 +87,9 @@ export default function AgentsMenu({ onNewCard }: Props) {
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
-      if (hasDraft) { setDraft(null); setError('') } else close()
+      if (hasDraft) { setDraft(null); setError('') }
+      else if (picker) { setPicker(false); setError('') }
+      else close()
     }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
@@ -86,11 +97,12 @@ export default function AgentsMenu({ onNewCard }: Props) {
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey)
     }
-  }, [open, hasDraft])
+  }, [open, hasDraft, picker])
 
   const close = () => {
     setOpen(false)
     setDraft(null)
+    setPicker(false)
     setConfirmId(null)
     setError('')
   }
@@ -168,8 +180,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
       }
       return
     }
-    const label = draft.label.trim()
-    if (!label) return setError('Dê um nome ao agente.')
+    const label = draft.label.trim() || defaultName(draft.tool, draft.model)
     if (draft.tool === 'opencode' && !validOcModel(draft.model)) return setError(OC_MODEL_MSG)
     const id = draft.id ?? `agent-${Date.now().toString(36)}`
     const item: Preset = {
@@ -232,14 +243,24 @@ export default function AgentsMenu({ onNewCard }: Props) {
   )
 
   const tool = TOOLS.find((t) => t.id === draft?.tool)
-  const [ocModels, setOcModels] = useState<string[]>([])
-  const wantOc = draft?.tool === 'opencode'
+  // modelo via <select> para claude/opencode/codex; "outro…" volta ao campo livre
+  const modelFromList = draft?.tool === 'claude' || draft?.tool === 'opencode' || draft?.tool === 'codex'
+  const [toolModels, setToolModels] = useState<ProviderModel[]>([])
+  const [modelOther, setModelOther] = useState(false)
   useEffect(() => {
-    if (!wantOc) return
+    setModelOther(false)
+  }, [draft?.id, draft?.tool])
+  useEffect(() => {
+    if (!modelFromList || !draft) return
     let live = true
-    window.canvas.opencode.models().then((m) => live && setOcModels(m)).catch(() => {})
-    return () => { live = false }
-  }, [wantOc])
+    window.canvas.providers
+      .models(draft.tool)
+      .then((r) => live && setToolModels(r.models))
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [modelFromList, draft?.tool])
 
   return (
     <div className="agents" ref={root}>
@@ -247,12 +268,25 @@ export default function AgentsMenu({ onNewCard }: Props) {
         Agentes ▾
       </button>
       {open && (
-        <div className="agents-pop">
-          {draft ? (
+        <div className={`agents-pop${picker ? ' ap-pop' : ''}`}>
+          {picker ? (
+            <AgentPicker
+              onNewCard={launch}
+              onBack={() => {
+                setPicker(false)
+                setError('')
+              }}
+              onAdvanced={() => {
+                setPicker(false)
+                setError('')
+                setDraft(emptyDraft())
+              }}
+            />
+          ) : draft ? (
             <form className="agent-form" onSubmit={(e) => { e.preventDefault(); void save() }}>
               {(!draft.manager || draft.builtin) && (
                 <label>Nome
-                  <input autoFocus value={draft.label} placeholder="Claude Sonnet" onChange={(e) => patch({ label: e.target.value })} />
+                  <input autoFocus value={draft.label} placeholder={defaultName(draft.tool, draft.model)} onChange={(e) => patch({ label: e.target.value })} />
                 </label>
               )}
               <label>Ferramenta
@@ -262,8 +296,27 @@ export default function AgentsMenu({ onNewCard }: Props) {
               </label>
               {draft.tool !== 'custom' && (
                 <label>Modelo
-                  <input value={draft.model} placeholder={tool?.example} list={draft.tool === 'opencode' ? 'oc-models' : undefined} onChange={(e) => patch({ model: e.target.value })} />
-                  {draft.tool === 'opencode' && <datalist id="oc-models">{ocModels.map((m) => <option key={m} value={m} />)}</datalist>}
+                  {modelFromList && !modelOther ? (
+                    <select
+                      value={draft.model}
+                      onChange={(e) => {
+                        if (e.target.value === '__other__') {
+                          setModelOther(true)
+                        } else {
+                          patch({ model: e.target.value })
+                        }
+                      }}
+                    >
+                      <option value="">sem modelo</option>
+                      {toolModels.map((m) => <option key={m.id} value={m.id}>{m.id}</option>)}
+                      {draft.model && !toolModels.some((m) => m.id === draft.model) && (
+                        <option value={draft.model}>{draft.model}</option>
+                      )}
+                      <option value="__other__">outro…</option>
+                    </select>
+                  ) : (
+                    <input value={draft.model} placeholder={tool?.example} onChange={(e) => patch({ model: e.target.value })} />
+                  )}
                   {tool?.help && <small className="hint">{tool.help}</small>}
                 </label>
               )}
@@ -305,7 +358,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
               {mine.length === 0 ? <div className="agents-empty">Nenhum agente ainda — crie o seu</div> : mine.map((p) => row(p, true))}
               {error && <div className="agent-error">{error}</div>}
               <div className="agents-divider" />
-              <button className="agents-new" onClick={() => { setError(''); setDraft(emptyDraft()) }}>+ Novo agente</button>
+              <button className="agents-new" onClick={() => { setError(''); setPicker(true) }}>+ Novo agente</button>
             </>
           )}
         </div>

@@ -1,12 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ProviderKeyStatus, ProviderModel, ProviderStatus } from '../../electron/types'
-
-// comando de instalação sugerido quando o provider não é encontrado
-const INSTALL: Record<string, string> = {
-  claude: 'npm i -g @anthropic-ai/claude-code',
-  opencode: 'npm i -g opencode-ai',
-  codex: 'npm i -g @openai/codex'
-}
+import { INSTALL } from './providerInfo'
 
 interface TestRes {
   ok: boolean

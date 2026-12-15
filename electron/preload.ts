@@ -96,6 +96,8 @@ const api = {
     models: (id: string): Promise<{ id: string; models: ProviderModel[] }> => ipcRenderer.invoke('providers:models', id),
     setPresets: (id: string, models: string[]): Promise<{ presets: string[]; removed: string[]; skipped: string[] }> =>
       ipcRenderer.invoke('providers:setPresets', id, models),
+    addPreset: (id: string, model: string): Promise<{ preset: string; created: boolean }> =>
+      ipcRenderer.invoke('providers:addPreset', id, model),
     key: {
       status: (id: string): Promise<ProviderKeyStatus> => ipcRenderer.invoke('providers:key:status', id),
       set: (id: string, key: string): Promise<{ saved: boolean; masked: string }> =>

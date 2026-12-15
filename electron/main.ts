@@ -469,6 +469,9 @@ function daemonMain() {
   ipcMain.handle('providers:setPresets', (_e, id: string, models: string[]) =>
     call<{ presets: string[]; removed: string[]; skipped: string[] }>('providers.presets.set', { id, models })
   )
+  ipcMain.handle('providers:addPreset', (_e, id: string, model: string) =>
+    call<{ preset: string; created: boolean }>('providers.preset.add', { id, model })
+  )
   ipcMain.handle('providers:key:status', (_e, id: string) => call('providers.key.status', { id }))
   ipcMain.handle('providers:key:set', (_e, id: string, key: string) => call('providers.key.set', { id, key }))
   ipcMain.handle('providers:key:rm', (_e, id: string) => call('providers.key.rm', { id }))
