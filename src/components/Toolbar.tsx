@@ -135,7 +135,7 @@ export default function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCre
         onChange={(e) => window.canvas.app.hibernate.set(Number(e.target.value)).then((r) => setHib(r.min)).catch(() => {})}
       >
         <option value={0}>💤 off</option>
-        {[5, 15, 30, 60].map((m) => (
+        {[1, 5, 15, 30, 60].map((m) => (
           <option key={m} value={m}>
             💤 {m} min
           </option>

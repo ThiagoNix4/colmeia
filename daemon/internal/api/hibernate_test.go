@@ -145,27 +145,32 @@ func TestSweepSkips(t *testing.T) {
 	s.cardFocus(Args{"id": "focus"})
 	s.hibernateSweep(5) // 1º passe: baseline (busy=0)
 	f.mu.Lock()
-	f.hib, f.infos["ok"].Hibernated, f.infos["ok"].Alive = nil, false, true
+	for _, id := range []string{"ok", "focus"} { // busy segue o fluxo original do teste
+		f.infos[id].Hibernated, f.infos[id].Alive = false, true
+	}
+	f.hib = nil
 	f.mu.Unlock()
 	f.desc["busy"] = 3 // build longo iniciou depois do baseline
 	s.hibernateSweep(5)
-	if len(f.hib) != 1 || f.hib[0] != "ok" {
-		t.Fatalf("só 'ok' hiberna, got %v", f.hib)
+	got := map[string]bool{}
+	for _, id := range f.hib {
+		got[id] = true
+	}
+	if len(f.hib) != 2 || !got["ok"] || !got["focus"] {
+		t.Fatalf("só 'ok' e 'focus' (foco não protege) hibernam, got %v", f.hib)
 	}
 }
 
-func TestSweepWaitsFocusReport(t *testing.T) {
-	f := &hibFake{infos: map[string]*term.Info{"a": {ID: "a", Preset: "agent", Alive: true, LastActive: time.Now().Add(-time.Hour)}}, desc: map[string]int{}}
+func TestSweepIgnoresFocusAndUsesOneMinute(t *testing.T) {
+	f := &hibFake{infos: map[string]*term.Info{
+		"idle":   {ID: "idle", Preset: "agent", Alive: true, LastActive: time.Now().Add(-70 * time.Second)},
+		"recent": {ID: "recent", Preset: "agent", Alive: true, LastActive: time.Now().Add(-30 * time.Second)},
+	}, desc: map[string]int{}}
 	s := newHibServer(t, f)
-	s.uis = []*conn{{}} // UI conectada, sem card.focus ainda
-	s.hibernateSweep(5)
-	if len(f.hib) != 0 {
-		t.Fatal("sem relatório de foco não hiberna")
-	}
-	s.cardFocus(Args{})
-	s.hibernateSweep(5)
-	if len(f.hib) != 1 {
-		t.Fatalf("após relatório hiberna: %v", f.hib)
+	s.uis = []*conn{{}} // UI conectada sem relatório de foco: não bloqueia mais
+	s.hibernateSweep(1)
+	if len(f.hib) != 1 || f.hib[0] != "idle" {
+		t.Fatalf("1 min: só 'idle' hiberna, got %v", f.hib)
 	}
 }
 

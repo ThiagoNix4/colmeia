@@ -174,12 +174,8 @@ func (s *Server) hibernateSweep(min int) {
 		return
 	}
 	t := s.cfg.Term
-	s.mu.Lock()
-	focused, reported := s.focused, !s.focusAt.IsZero()
-	s.mu.Unlock()
-	if !reported && len(s.uiConns()) > 0 {
-		return // UI aberta que ainda não informou o foco (app antigo): não arrisca hibernar o card visto
-	}
+	// foco/visibilidade não protegem: card sem uso (sem entrada/saída) hiberna mesmo na tela;
+	// o xterm mantém o scrollback e qualquer tecla acorda.
 	infos := t.List()
 	base := s.baseMap()
 	for _, i := range infos { // baseline de todo agente vivo a cada passe (antes do teste de ociosidade)
@@ -191,7 +187,7 @@ func (s *Server) hibernateSweep(min int) {
 		}
 	}
 	for _, i := range infos {
-		if !i.Alive || i.Hibernated || focused[i.ID] || i.Preset == store.ManagerID || !s.isAgent(i) {
+		if !i.Alive || i.Hibernated || i.Preset == store.ManagerID || !s.isAgent(i) {
 			continue
 		}
 		if time.Since(i.LastActive) < time.Duration(min)*time.Minute || store.CardFlag(i.ID, "noHibernate") {
@@ -210,7 +206,7 @@ func (s *Server) hibernateSweep(min int) {
 }
 
 func (s *Server) sweeper(stop <-chan struct{}) {
-	tk := time.NewTicker(time.Minute)
+	tk := time.NewTicker(15 * time.Second) // com 1 min de limite, hiberna entre 1 min e 1 min 15 s
 	defer tk.Stop()
 	for {
 		select {

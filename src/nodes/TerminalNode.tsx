@@ -314,13 +314,6 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
         </button>
         <button
           className={`icon nodrag ${data.noHibernate ? 'on' : ''}`}
-          title={data.noHibernate ? 'Não hibernar (ligado)' : 'Permitir hibernar por ociosidade'}
-          onClick={() => patchCard(id, { noHibernate: !data.noHibernate })}
-        >
-          zZ
-        </button>
-        <button
-          className={`icon nodrag ${data.noHibernate ? 'on' : ''}`}
           title={data.noHibernate ? 'Nunca hibernar (ligado)' : 'Permitir hibernar por ociosidade'}
           onClick={() => patchCard(id, { noHibernate: !data.noHibernate })}
         >

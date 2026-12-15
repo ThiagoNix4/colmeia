@@ -29,7 +29,7 @@ Files:
 Edge: root deleted/unmounted → fallback HOME + warn once in card ring; UNC/WSL paths on win32 → accept if Stat ok; rename ws keeps root; claude session dir keyed by cwd (claude_session.go:31) → changing root breaks `--resume` for cards with empty cwd → store resolved cwd on card at first spawn (pin), root change affects only cards never spawned.
 
 ## B. Hibernate idle cards
-Setting (global, config.json via store): `hibernateMin` int, default `0` = off; UI options off/5/15/30/60. Per-card opt-out flag `noHibernate` (Manager card default true).
+Setting (global, config.json via store): `hibernateMin` int, default `0` = off; UI options off/1/5/15/30/60. Focus/visibility does not block hibernation (2026-12-15, user request); sweeper ticks every 15 s. Per-card opt-out flag `noHibernate` (Manager card default true).
 
 Idle def: `now - max(lastOut, lastIn) >= N` AND not focused in UI AND card is agent (claude/opencode; plain shells never) AND no active pipe/link delivery pending (links.Piper idle) AND agent not mid-turn (WaitIdle-style: no output ≥ N already implies).
 
