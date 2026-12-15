@@ -214,7 +214,8 @@ func (s *Server) serve(nc net.Conn) {
 // Mantém ordem estrita só em pty.write/resize/send, ws.*, links.set, presets.*.
 func isSlow(cmd string) bool {
 	switch cmd {
-	case "wait", "card.wake", "screenshot", "pty.kill", "pty.killAll", "pty.detachAll", "app.flush", "usage.get", "usage.setSettings":
+	case "wait", "card.wake", "screenshot", "pty.kill", "pty.killAll", "pty.detachAll", "app.flush", "usage.get", "usage.setSettings",
+		"providers.list", "providers.refresh", "providers.test": // --version de cada CLI: até ~4 s
 		return true
 	}
 	return false // notes.* fica em ordem (N4)

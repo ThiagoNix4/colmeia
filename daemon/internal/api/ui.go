@@ -372,6 +372,8 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 			}
 		}
 		return store.GetPolicy(name), nil
+	case "providers.list", "providers.refresh", "providers.test":
+		return s.providersCmd(cmd, a)
 	case "usage.get":
 		return usage.GetReport(), nil
 	case "usage.setSettings":

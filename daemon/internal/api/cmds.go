@@ -335,6 +335,8 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		return s.keepCmd(from, cmd, a)
 	case "mem":
 		return s.memCmd()
+	case "providers.list", "providers.refresh", "providers.test":
+		return s.providersCmd(cmd, a)
 	case "ping":
 		s.mu.Lock()
 		av := s.cfg.AppVersion

@@ -158,6 +158,18 @@ func version() (string, error) {
 	return mstr(m, "version"), nil
 }
 
+func providerSymbol(status string) string {
+	switch status {
+	case "ok":
+		return "✓"
+	case "missing":
+		return "✗"
+	case "auth":
+		return "!"
+	}
+	return "?"
+}
+
 func printRead(flags map[string]any, id any, defLines int) error {
 	r, err := call("read", args{"id": id, "lines": linesFlag(flags, defLines)})
 	if err != nil {
@@ -553,6 +565,51 @@ func run_(argv []string) error {
 			fmt.Print("  ⚠ RAM apertada (agentes ociosos hibernam)")
 		}
 		fmt.Println()
+	case "providers":
+		rcmd := "providers.list"
+		if truthy(flags["refresh"]) {
+			rcmd = "providers.refresh"
+		}
+		r, err := call(rcmd, nil)
+		if err != nil {
+			return err
+		}
+		if truthy(flags["json"]) {
+			b, _ := json.MarshalIndent(r, "", "  ")
+			fmt.Println(string(b))
+			return nil
+		}
+		m := asMap(r)
+		list := asList(m["providers"])
+		if truthy(flags["short"]) {
+			parts := []string{}
+			for _, pv := range list {
+				p := asMap(pv)
+				parts = append(parts, mstr(p, "id")+" "+providerSymbol(mstr(p, "status")))
+			}
+			fmt.Println(strings.Join(parts, " · "))
+			return nil
+		}
+		for _, pv := range list {
+			p := asMap(pv)
+			status := mstr(p, "status")
+			version, auth, path := mstr(p, "version"), mstr(p, "auth"), mstr(p, "path")
+			if version == "" {
+				version = "-"
+			}
+			if auth == "" {
+				auth = "-"
+			}
+			if path == "" {
+				path = "-"
+			}
+			fmt.Printf("%s %s  %s  %s  %s\n", providerSymbol(status), padEnd(mstr(p, "label"), 14), padEnd(version, 8), padEnd(auth, 8), path)
+			if status != "ok" {
+				if detail := mstr(p, "detail"); detail != "" {
+					fmt.Printf("  %s\n", detail)
+				}
+			}
+		}
 	case "sessions":
 		r, err := call("sessions", nil)
 		if err != nil {
