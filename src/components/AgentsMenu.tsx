@@ -217,6 +217,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
           <button className="agent-main" onClick={() => launch(p.id)} title={p.command || 'shell'}>
             <span className="dot" />
             <span className="agent-name">{p.label}</span>
+            {p.hub && <span className="agent-tag">hub</span>}
             <span className="agent-cmd">{p.command}</span>
           </button>
           {(editable || p.configurable) && (

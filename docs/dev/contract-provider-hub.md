@@ -56,8 +56,25 @@ As 3 checagens rodam em paralelo; o refresh inteiro termina em ≤ 5 s.
   `{ "ev": "providers.changed", "providers": [...] }`, devolve o mesmo shape de list.
 - `providers.test` com arg `id` → recheca só esse provider, atualiza cache + broadcast,
   devolve aquele objeto. `id` desconhecido → erro "provider desconhecido: <id>".
+- `providers.models` com arg `id` (só leitura) → `{ "id": "...", "models": [
+  { "id": "...", "free": bool, "selected": bool } ] }`; `selected` = existe preset do Hub
+  para provider+modelo. claude → `opus/sonnet/haiku` (pago); codex → `gpt-5-codex` (pago);
+  opencode → `opencode models` (`free` quando o id contém `free` ou começa com
+  `opencode/big-pickle`). Nunca bloqueia mais que ~15 s (cache de 60 s).
+- `providers.presets.set` (SÓ UI: rejeita `from != ""` como `hibernate.set`) com args
+  `id` (provider) e `models` ([]string) → cria/atualiza presets do Hub
+  (`id = <provider>-<slug(modelo)>`, `hub:true`) e remove os presets do Hub deste provider
+  cujo modelo saiu da lista. Preset não-Hub com o mesmo id → modelo vai para `skipped`.
+  Devolve `{ "presets": [ids], "removed": [ids], "skipped": [modelos] }`.
 
 Refresh serializado por mutex (sem dois ao mesmo tempo).
+
+## Presets do Hub
+
+O campo `hub:true` marca um preset criado pelo Provider Hub. Presets do Hub são
+trabalhadores para claude (`store.WorkerCommand(model)`) e comandos simples para
+opencode (`opencode mini -m <model>`) e codex (`codex -m <model>`); sempre
+`keepShell:true` e cor por provider (claude `#98c379`, opencode `#61afef`, codex `#56b6c2`).
 
 ## CLI: `colmeia providers [--short] [--json] [--refresh]`
 
@@ -65,4 +82,9 @@ Refresh serializado por mutex (sem dois ao mesmo tempo).
 - default, uma linha por provider: símbolo (✓ ok, ✗ missing, ! auth, ? error) +
   label + versão + auth + caminho; depois o detail quando não-ok.
 - `--short`: uma linha `claude ✓ · opencode ✓ · codex ✗`.
+- `--json`: JSON indentado da resposta.
+
+## CLI: `colmeia providers models <id> [--json]`
+
+- um modelo por linha: `✓`/espaço + id + `grátis`/`pago`.
 - `--json`: JSON indentado da resposta.

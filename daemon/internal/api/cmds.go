@@ -337,6 +337,22 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		return s.memCmd()
 	case "providers.list", "providers.refresh", "providers.test":
 		return s.providersCmd(cmd, a)
+	case "providers.models":
+		id, err := str(a["id"], "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.providersModels(id)
+	case "providers.presets.set":
+		id, err := str(a["id"], "id")
+		if err != nil {
+			return nil, err
+		}
+		var models []string
+		if err := decode(a["models"], &models); err != nil || models == nil {
+			return nil, errors.New("parâmetro obrigatório: models")
+		}
+		return s.providersPresetsSet(from, id, models)
 	case "ping":
 		s.mu.Lock()
 		av := s.cfg.AppVersion

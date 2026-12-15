@@ -39,6 +39,7 @@ const helpText = `colmeia — controla o Colmeia
   colmeia mem [--json]                          RAM de cada card (árvore de processos) e RAM livre do sistema
   colmeia providers [--short] [--json] [--refresh]
                                                status dos providers de IA (claude, opencode, codex)
+  colmeia providers models <id> [--json]       modelos de um provider (grátis/pago, ✓ selecionado)
   colmeia sessions                              lista os cards e se têm sessão persistente (daemon)
   colmeia detach <id>                           tira o card da tela mantendo a sessão viva (não é kill)
   colmeia screenshot [arquivo.png]              captura a janela do canvas

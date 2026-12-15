@@ -30,6 +30,7 @@ type Preset struct {
 	Model     string `json:"model,omitempty"`
 	Args      string `json:"args,omitempty"`   // args extras anexados ao comando (built-ins editáveis)
 	Edited    bool   `json:"edited,omitempty"` // built-in com ajustes do usuário
+	Hub       bool   `json:"hub,omitempty"`    // criado pelo Provider Hub (o Hub só remove os seus)
 }
 
 // Workspace é mantido como mapa para não perder campos que só o renderer conhece.
@@ -393,6 +394,7 @@ func SavePresets(input []map[string]any) ([]Preset, error) {
 		seen[id] = true
 		p := Preset{ID: id, Label: label, Command: asStr(raw["command"]), Color: color}
 		p.KeepShell, _ = raw["keepShell"].(bool)
+		p.Hub, _ = raw["hub"].(bool)
 		if t := asStr(raw["tool"]); t != "" && has(agentTools, t) {
 			p.Tool = t
 		}
@@ -1020,6 +1022,9 @@ func userMaps(cur []Preset) []map[string]any {
 	}
 	return out
 }
+
+// UserMaps: exporta userMaps para o Provider Hub (mesmo formato que SavePresets espera).
+func UserMaps(cur []Preset) []map[string]any { return userMaps(cur) }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
 

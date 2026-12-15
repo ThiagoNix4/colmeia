@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
 import Logo from './Logo'
 import AgentsMenu from './AgentsMenu'
+import ProvidersPanel from './ProvidersPanel'
 import UsageMeter from './UsageMeter'
 import MemMeter from './MemMeter'
 
@@ -127,6 +128,7 @@ export default function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCre
           <span className="dot" /> + Nota
         </button>
         <AgentsMenu onNewCard={onNewCard} />
+        <ProvidersPanel />
       </div>
 
       <span className="spacer" />

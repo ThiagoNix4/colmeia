@@ -23,6 +23,8 @@ export interface Preset {
   edited?: boolean
   /** Só em presets.save: restaura o padrão do built-in. */
   reset?: boolean
+  /** Criado pelo Provider Hub (não removível como agente comum). */
+  hub?: boolean
 }
 
 export interface CardMeta {
@@ -142,6 +144,25 @@ export interface UsageReport {
 }
 export interface UsageSettings {
   opencodeDailyLimit?: number
+}
+
+/** Status de um provider de IA (Provider Hub). */
+export interface ProviderStatus {
+  id: string
+  label: string
+  status: 'ok' | 'missing' | 'auth' | 'error'
+  path?: string
+  version?: string
+  auth?: string
+  detail?: string
+  checkedAt?: number
+}
+
+/** Modelo de um provider, com custo e seleção no Hub. */
+export interface ProviderModel {
+  id: string
+  free: boolean
+  selected: boolean
 }
 
 /** mem.changed do daemon: RAM por card (MB, árvore de processos) e do sistema. */

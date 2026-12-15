@@ -5,7 +5,7 @@ import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { DaemonClient } from './daemonClient'
 import { INSTANCE, PRODUCT_NAME, dataDir, configDir, daemonSocketPath } from './instance'
-import type { LinkEdge, NoteCard, Preset, SpawnRequest, UsageSettings, Workspace } from './types'
+import type { LinkEdge, NoteCard, Preset, ProviderModel, ProviderStatus, SpawnRequest, UsageSettings, Workspace } from './types'
 
 // win32: named pipe por usuário e instância; unix: socket em XDG_RUNTIME_DIR (ver instance.ts)
 const socketPath = daemonSocketPath()
@@ -316,6 +316,9 @@ function daemonMain() {
       case 'mem.changed':
         send('mem:changed', { cards: m.cards ?? {}, availMB: m.availMB, totalMB: m.totalMB, lowMB: m.lowMB, relieved: m.relieved })
         break
+      case 'providers.changed':
+        send('providers:changed', m.providers)
+        break
       case 'ui.req':
         if (m.op === 'screenshot') {
           const rid = m.rid
@@ -458,6 +461,13 @@ function daemonMain() {
   ipcMain.handle('notes:root', () => call('notes.root'))
   ipcMain.handle('usage:get', () => call('usage.get'))
   ipcMain.handle('usage:setSettings', (_e, s: UsageSettings) => call('usage.setSettings', { s }))
+  ipcMain.handle('providers:list', () => call('providers.list'))
+  ipcMain.handle('providers:refresh', () => call('providers.refresh'))
+  ipcMain.handle('providers:test', (_e, id: string) => call('providers.test', { id }))
+  ipcMain.handle('providers:models', (_e, id: string) => call('providers.models', { id }))
+  ipcMain.handle('providers:setPresets', (_e, id: string, models: string[]) =>
+    call<{ presets: string[]; removed: string[]; skipped: string[] }>('providers.presets.set', { id, models })
+  )
 
   app.whenReady().then(async () => {
     try {

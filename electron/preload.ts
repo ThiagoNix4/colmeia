@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { CanvasEvent, LinkEdge, CardInfo, MemReport, NoteCard, Preset, SpawnRequest, UsageReport, UsageSettings, Workspace } from './types'
+import type { CanvasEvent, LinkEdge, CardInfo, MemReport, NoteCard, Preset, ProviderModel, ProviderStatus, SpawnRequest, UsageReport, UsageSettings, Workspace } from './types'
 
 const on = <A extends unknown[]>(channel: string, cb: (...args: A) => void) => {
   const fn = (_e: IpcRendererEvent, ...args: unknown[]) => cb(...(args as A))
@@ -88,6 +88,15 @@ const api = {
   mem: {
     /** RAM por card + do sistema (push do daemon a cada ~15 s). */
     onChange: (cb: (r: MemReport) => void) => on('mem:changed', cb)
+  },
+  providers: {
+    list: (): Promise<{ providers: ProviderStatus[]; checkedAt: number }> => ipcRenderer.invoke('providers:list'),
+    refresh: (): Promise<{ providers: ProviderStatus[]; checkedAt: number }> => ipcRenderer.invoke('providers:refresh'),
+    test: (id: string): Promise<ProviderStatus> => ipcRenderer.invoke('providers:test', id),
+    models: (id: string): Promise<{ id: string; models: ProviderModel[] }> => ipcRenderer.invoke('providers:models', id),
+    setPresets: (id: string, models: string[]): Promise<{ presets: string[]; removed: string[]; skipped: string[] }> =>
+      ipcRenderer.invoke('providers:setPresets', id, models),
+    onChange: (cb: (providers: ProviderStatus[]) => void) => on('providers:changed', cb)
   }
 }
 

@@ -566,6 +566,35 @@ func run_(argv []string) error {
 		}
 		fmt.Println()
 	case "providers":
+		if p.s(0) == "models" {
+			id := p.s(1)
+			if id == "" {
+				return errors.New("uso: colmeia providers models <id> [--json]")
+			}
+			r, err := call("providers.models", args{"id": id})
+			if err != nil {
+				return err
+			}
+			if truthy(flags["json"]) {
+				b, _ := json.MarshalIndent(r, "", "  ")
+				fmt.Println(string(b))
+				return nil
+			}
+			m := asMap(r)
+			for _, mv := range asList(m["models"]) {
+				mm := asMap(mv)
+				cost := "pago"
+				if truthy(mm["free"]) {
+					cost = "grátis"
+				}
+				mark := " "
+				if truthy(mm["selected"]) {
+					mark = "✓"
+				}
+				fmt.Printf("%s %s  %s\n", mark, padEnd(mstr(mm, "id"), 40), cost)
+			}
+			return nil
+		}
 		rcmd := "providers.list"
 		if truthy(flags["refresh"]) {
 			rcmd = "providers.refresh"
