@@ -88,3 +88,44 @@ opencode (`opencode mini -m <model>`) e codex (`codex -m <model>`); sempre
 
 - um modelo por linha: `✓`/espaço + id + `grátis`/`pago`.
 - `--json`: JSON indentado da resposta.
+
+## Chaves de API no cofre do sistema (fase 3)
+
+Providers com chave gerenciada pelo Colmeia: `claude` → `ANTHROPIC_API_KEY`; `codex` →
+`OPENAI_API_KEY`. `opencode` não tem chave gerenciada (usa o próprio `opencode auth login`).
+
+### Regras de segurança (obrigatórias)
+
+- A chave fica SÓ no cofre do sistema (Credential Manager do Windows, libsecret/secret-tool no
+  Linux, Keychain do macOS). Nunca em `config.json`, `providers.json`, presets, notas,
+  workspace, histórico, logs, saída do CLI, eventos ou mensagens de erro.
+- Respostas e eventos só carregam a forma **mascarada**: primeiros 7 + `…` + últimos 4
+  (`sk-ant-…a1b2`); chave com menos de 16 chars → só `…` + últimos 2.
+- Erros de validação nunca ecoam a chave (qualquer ocorrência é trocada pela forma mascarada).
+- Todos os comandos `providers.key.*` são SÓ da UI (rejeitam `from != ""`); não há comando que
+  devolva a chave crua.
+- Nenhum log de request ecoa o argumento `key`.
+
+### Comandos do daemon (só `handleUI`, nunca `handleCLI`)
+
+- `providers.key.status {id}` → `{ id, supported, available, saved, masked, inject }`.
+  `supported` só para claude/codex; `available` = cofre disponível neste SO; `masked` só quando
+  `saved`.
+- `providers.key.set {id, key}`: trim; rejeita vazia ou com espaços/quebras. Valida com uma
+  chamada barata (10 s) ANTES de gravar — claude: `GET https://api.anthropic.com/v1/models`
+  com `x-api-key` + `anthropic-version: 2023-06-01`; codex: `GET https://api.openai.com/v1/models`
+  com `Authorization: Bearer`. 200 → ok; 401/403 → "chave recusada pelo provedor"; outro →
+  "falha ao validar (HTTP <código>)"; erro de rede → "sem conexão para validar a chave" (não
+  grava). Sucesso → `{ saved:true, masked }` + `providers.changed`.
+- `providers.key.rm {id}` → apaga do cofre, desliga a injeção, `{ saved:false }` +
+  `providers.changed`.
+- `providers.key.inject {id, on}` → persiste a flag **não secreta** `providerKeyInject` em
+  `config.json`; recusa `on:true` sem chave salva.
+
+### Injeção nos cards novos
+
+No `spawn.go`, ao montar o env de um card novo, a ferramenta do preset (`claude`/`codex`;
+Gerente/Revisor têm `Tool` definido) decide. Se a flag de injeção está ligada e o cofre devolve
+a chave, `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` entram no env (sobrescrevendo herança). Leitura no
+momento do spawn (nunca cacheada no Server). Falha de leitura → só loga "chave do `<provider>`
+indisponível" (sem chave). Flag desligada = nenhuma mudança (assinatura segue valendo).

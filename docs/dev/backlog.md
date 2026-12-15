@@ -23,5 +23,8 @@ extra (2026-12-15)
 - ✓ [P0] Windows: GC finalizer closed the pidfile lock handle minutes after start → `colmeiad --stop` said "não está rodando" and a 2nd daemon could start. Fix: runtime.KeepAlive(lock) (cmd/colmeiad/main.go)
 - ✓ [P1] cards inherited Claude Code session markers (CLAUDECODE, CLAUDE_CODE_CHILD_SESSION…) when the app was launched from inside Claude Code → card claude turned transcript saving off → --resume/hibernate lost history. Fix: api/env_inherit.go + test
 - ✓ CI workflow .github/workflows/ci.yml (go vet/test Linux+Windows, gofmt, typecheck, electron-vite build)
-- todo Provider Hub (spec in note "Backlog Produto")
-- todo RAM: NODE_OPTIONS heap cap for claude cards (needs stability test), Electron js-flags
+- ✓ [P0] closing the app left colmeiad + card shells running (detached daemon). Now pty-host style like VS Code: daemon is a child of Electron (Windows job object kills it on crash), normal quit waits for clean shutdown (daemon.quit + quitAndWait), daemon exits 10 s after the last UI leaves. Opt-in "manter ao fechar" (config keepDaemon) keeps the old detached behavior (api/lifecycle.go, electron/daemonClient.ts)
+- ✓ Provider Hub phase 1: detection of claude/opencode/codex, `colmeia providers` (api/providers.go, docs/dev/contract-provider-hub.md)
+- ✓ Provider Hub phase 2: "Provedores" panel + presets per model, tagged hub (api/providers_presets.go, src/components/ProvidersPanel.tsx)
+- ✓ Provider Hub phase 3: API keys in the OS keychain, validated before save, masked, opt-in env injection on spawn (internal/keyring)
+- ~ RAM: per-card monitor + low-RAM guard done (06ac17f). todo NODE_OPTIONS heap cap for claude cards (needs stability test), Electron js-flags

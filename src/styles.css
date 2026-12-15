@@ -22,7 +22,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 
 /* ---------- toolbar ---------- */
 .toolbar {
-  display: flex; align-items: center; gap: 12px;
+  display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; /* janela estreita: vai para 2ª linha, não corta */
   padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border);
 }
 .toolbar > *, .toolbar button { white-space: nowrap; } /* rótulos não quebram em 2 linhas */
@@ -301,3 +301,11 @@ button.icon.danger:hover { color: var(--danger); }
 .pv-tag.free { color: #98c379; background: color-mix(in srgb, #98c379 14%, transparent); }
 .pv-tag.paid { color: var(--gold); background: color-mix(in srgb, var(--gold) 14%, transparent); }
 .pv-filter { width: 100%; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; color: var(--text); }
+.pv-key { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 4px 6px; border-top: 1px solid var(--border); margin-top: 2px; }
+.pv-key-title { font-size: 11px; color: var(--muted); font-weight: 600; }
+.pv-key-row { display: flex; align-items: center; gap: 6px; }
+.pv-key-row .pv-filter { flex: 1; }
+.pv-key-row button { white-space: nowrap; }
+.pv-masked { font-family: var(--mono, monospace); font-size: 12px; color: var(--text); }
+.pv-key-inject span { font-size: 11.5px; color: var(--muted); }
+.pv-key-inject { align-items: flex-start; }

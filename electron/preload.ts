@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { CanvasEvent, LinkEdge, CardInfo, MemReport, NoteCard, Preset, ProviderModel, ProviderStatus, SpawnRequest, UsageReport, UsageSettings, Workspace } from './types'
+import type { CanvasEvent, LinkEdge, CardInfo, MemReport, NoteCard, Preset, ProviderKeyStatus, ProviderModel, ProviderStatus, SpawnRequest, UsageReport, UsageSettings, Workspace } from './types'
 
 const on = <A extends unknown[]>(channel: string, cb: (...args: A) => void) => {
   const fn = (_e: IpcRendererEvent, ...args: unknown[]) => cb(...(args as A))
@@ -96,6 +96,14 @@ const api = {
     models: (id: string): Promise<{ id: string; models: ProviderModel[] }> => ipcRenderer.invoke('providers:models', id),
     setPresets: (id: string, models: string[]): Promise<{ presets: string[]; removed: string[]; skipped: string[] }> =>
       ipcRenderer.invoke('providers:setPresets', id, models),
+    key: {
+      status: (id: string): Promise<ProviderKeyStatus> => ipcRenderer.invoke('providers:key:status', id),
+      set: (id: string, key: string): Promise<{ saved: boolean; masked: string }> =>
+        ipcRenderer.invoke('providers:key:set', id, key),
+      rm: (id: string): Promise<{ saved: boolean }> => ipcRenderer.invoke('providers:key:rm', id),
+      inject: (id: string, on: boolean): Promise<{ id: string; inject: boolean }> =>
+        ipcRenderer.invoke('providers:key:inject', id, on)
+    },
     onChange: (cb: (providers: ProviderStatus[]) => void) => on('providers:changed', cb)
   }
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ProviderModel, ProviderStatus } from '../../electron/types'
+import type { ProviderKeyStatus, ProviderModel, ProviderStatus } from '../../electron/types'
 
 // comando de instalação sugerido quando o provider não é encontrado
 const INSTALL: Record<string, string> = {
@@ -26,6 +26,10 @@ export default function ProvidersPanel() {
   const [filter, setFilter] = useState('')
   const [msg, setMsg] = useState('')
   const [error, setError] = useState('')
+  const [keys, setKeys] = useState<Record<string, ProviderKeyStatus>>({})
+  const [keyInput, setKeyInput] = useState<Record<string, string>>({})
+  const [savingKey, setSavingKey] = useState<string | null>(null)
+  const [keyError, setKeyError] = useState<Record<string, string>>({})
   const root = useRef<HTMLDivElement>(null)
 
   // fecha no Esc e em clique fora
@@ -58,6 +62,17 @@ export default function ProvidersPanel() {
 
   // providers.changed → mantém a lista em dia (refresh/test de fora também)
   useEffect(() => window.canvas.providers.onChange((p) => setProviders(p)), [])
+
+  // status da chave de API por provider (claude/codex)
+  useEffect(() => {
+    if (!open) return
+    for (const id of ['claude', 'codex']) {
+      window.canvas.providers.key
+        .status(id)
+        .then((st) => setKeys((k) => ({ ...k, [id]: st })))
+        .catch(() => {})
+    }
+  }, [open])
 
   const refresh = async () => {
     setChecking(true)
@@ -117,6 +132,41 @@ export default function ProvidersPanel() {
       setModels((mods) => ({ ...mods, [id]: (mods[id] ?? []).map((x) => ({ ...x, selected: ids.includes(x.id) })) }))
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e))
+    }
+  }
+
+  const saveKey = async (id: string) => {
+    setSavingKey(id)
+    setKeyError((e) => ({ ...e, [id]: '' }))
+    try {
+      await window.canvas.providers.key.set(id, keyInput[id] ?? '')
+      const st = await window.canvas.providers.key.status(id)
+      setKeys((k) => ({ ...k, [id]: st }))
+    } catch (e) {
+      setKeyError((m) => ({ ...m, [id]: String(e instanceof Error ? e.message : e) }))
+    } finally {
+      setSavingKey(null)
+      setKeyInput((m) => ({ ...m, [id]: '' }))
+    }
+  }
+
+  const removeKey = async (id: string) => {
+    if (!window.confirm('Remover a chave de API deste provider?')) return
+    try {
+      await window.canvas.providers.key.rm(id)
+      const st = await window.canvas.providers.key.status(id)
+      setKeys((k) => ({ ...k, [id]: st }))
+    } catch (e) {
+      setKeyError((m) => ({ ...m, [id]: String(e instanceof Error ? e.message : e) }))
+    }
+  }
+
+  const toggleInject = async (id: string, on: boolean) => {
+    try {
+      await window.canvas.providers.key.inject(id, on)
+      setKeys((k) => ({ ...k, [id]: { ...k[id], inject: on } }))
+    } catch (e) {
+      setKeyError((m) => ({ ...m, [id]: String(e instanceof Error ? e.message : e) }))
     }
   }
 
@@ -201,6 +251,56 @@ export default function ProvidersPanel() {
                       <button className="primary" onClick={() => void apply(p.id)}>Aplicar</button>
                     </>
                   )}
+                </div>
+              )}
+              {(p.id === 'claude' || p.id === 'codex') && (
+                <div className="pv-key">
+                  <div className="pv-key-title">Chave de API</div>
+                  {!keys[p.id] && <div className="agents-empty">…</div>}
+                  {keys[p.id] && !keys[p.id].available && (
+                    <div className="pv-hint">cofre do sistema indisponível neste computador</div>
+                  )}
+                  {keys[p.id]?.available && !keys[p.id]?.saved && (
+                    <div className="pv-key-row">
+                      <input
+                        className="pv-filter"
+                        type="password"
+                        autoComplete="off"
+                        placeholder="cole a chave…"
+                        value={keyInput[p.id] ?? ''}
+                        onChange={(e) => setKeyInput((m) => ({ ...m, [p.id]: e.target.value }))}
+                      />
+                      <button
+                        className="primary"
+                        onClick={() => void saveKey(p.id)}
+                        disabled={savingKey === p.id || !(keyInput[p.id] ?? '').trim()}
+                      >
+                        {savingKey === p.id ? 'validando…' : 'Validar e salvar'}
+                      </button>
+                    </div>
+                  )}
+                  {keys[p.id]?.saved && (
+                    <>
+                      <div className="pv-key-row">
+                        <span className="pv-masked">{keys[p.id].masked}</span>
+                        <button className="ghost" onClick={() => void removeKey(p.id)}>Remover</button>
+                      </div>
+                      <label className="pv-model pv-key-inject">
+                        <input
+                          type="checkbox"
+                          checked={!!keys[p.id]?.inject}
+                          onChange={(e) => void toggleInject(p.id, e.target.checked)}
+                        />
+                        <span>Usar esta chave nos cards novos (cobra pela API, não pela assinatura)</span>
+                      </label>
+                    </>
+                  )}
+                  {keyError[p.id] && <div className="agent-error">{keyError[p.id]}</div>}
+                </div>
+              )}
+              {p.id === 'opencode' && (
+                <div className="pv-hint">
+                  use <code>opencode auth login</code> no terminal
                 </div>
               )}
             </div>

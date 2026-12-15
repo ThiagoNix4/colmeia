@@ -216,7 +216,8 @@ func isSlow(cmd string) bool {
 	switch cmd {
 	case "wait", "card.wake", "screenshot", "pty.kill", "pty.killAll", "pty.detachAll", "app.flush", "usage.get", "usage.setSettings",
 		"providers.list", "providers.refresh", "providers.test", // --version de cada CLI: até ~4 s
-		"providers.models": // `opencode models`: até ~15 s (com cache de 60 s)
+		"providers.models",  // `opencode models`: até ~15 s (com cache de 60 s)
+		"providers.key.set": // validação da chave por HTTP: até ~10 s
 		return true
 	}
 	return false // notes.* fica em ordem (N4)

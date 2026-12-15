@@ -567,6 +567,45 @@ func SetHibernateMin(n int) error {
 	return writeDurable(configFile(), b)
 }
 
+// ProviderKeyInject: injeção de chave de API ligada para o provider? (flag global, não
+// secreta, em config.json; o segredo em si fica só no cofre do sistema).
+func ProviderKeyInject(provider string) bool {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	var m map[string]any
+	if b, err := os.ReadFile(configFile()); err == nil && json.Unmarshal(b, &m) == nil {
+		if v, ok := m["providerKeyInject"].(map[string]any); ok {
+			if on, ok := v[provider].(bool); ok {
+				return on
+			}
+		}
+	}
+	return false
+}
+
+// SetProviderKeyInject grava a flag de injeção preservando as outras chaves.
+func SetProviderKeyInject(provider string, on bool) error {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	m := map[string]any{}
+	if b, err := os.ReadFile(configFile()); err == nil {
+		_ = json.Unmarshal(b, &m)
+	}
+	inj, _ := m["providerKeyInject"].(map[string]any)
+	if inj == nil {
+		inj = map[string]any{}
+	}
+	if on {
+		inj[provider] = true
+	} else {
+		delete(inj, provider)
+	}
+	m["providerKeyInject"] = inj
+	_ = os.MkdirAll(configDir(), 0o755)
+	b, _ := json.MarshalIndent(m, "", "  ")
+	return writeDurable(configFile(), b)
+}
+
 // KeepDaemon: manter o daemon vivo ao fechar o app (true = fica em segundo plano). Global, em config.json.
 func KeepDaemon() bool {
 	cfgMu.Lock()

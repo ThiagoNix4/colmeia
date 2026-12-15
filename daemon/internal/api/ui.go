@@ -390,6 +390,32 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 			return nil, errors.New("parâmetro obrigatório: models")
 		}
 		return s.providersPresetsSet("", id, models)
+	case "providers.key.status":
+		id, err := str(a["id"], "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.providersKeyStatus(id)
+	case "providers.key.set":
+		id, err := str(a["id"], "id")
+		if err != nil {
+			return nil, err
+		}
+		key, _ := a["key"].(string)
+		return s.providersKeySet("", id, key)
+	case "providers.key.rm":
+		id, err := str(a["id"], "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.providersKeyRm("", id)
+	case "providers.key.inject":
+		id, err := str(a["id"], "id")
+		if err != nil {
+			return nil, err
+		}
+		on, _ := a["on"].(bool)
+		return s.providersKeyInject("", id, on)
 	case "usage.get":
 		return usage.GetReport(), nil
 	case "usage.setSettings":

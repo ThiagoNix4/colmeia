@@ -224,6 +224,19 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 			env["PSExecutionPolicyPreference"] = "RemoteSigned"
 		}
 	}
+	// Chave de API do provider (injeção opt-in): só entra quando a flag está ligada e há chave
+	// no cofre; sobrescreve qualquer valor herdado. Sem chave, nada muda (assinatura segue valendo).
+	if preset != nil {
+		tool := preset.Tool
+		if tool == "" {
+			if f := strings.Fields(preset.Command); len(f) > 0 {
+				tool = strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(filepath.Base(f[0])), ".exe"), ".cmd")
+			}
+		}
+		for k, v := range providerKeyEnv(tool) {
+			env[k] = v
+		}
+	}
 	if ocPass != "" {
 		env["OPENCODE_PASSWORD"] = ocPass
 	}

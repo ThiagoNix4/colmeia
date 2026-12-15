@@ -317,7 +317,8 @@ function daemonMain() {
         send('mem:changed', { cards: m.cards ?? {}, availMB: m.availMB, totalMB: m.totalMB, lowMB: m.lowMB, relieved: m.relieved })
         break
       case 'providers.changed':
-        send('providers:changed', m.providers)
+        // key.set/rm emitem o evento sem a lista de providers; não apaga a lista da UI.
+        if (m.providers) send('providers:changed', m.providers)
         break
       case 'ui.req':
         if (m.op === 'screenshot') {
@@ -468,6 +469,10 @@ function daemonMain() {
   ipcMain.handle('providers:setPresets', (_e, id: string, models: string[]) =>
     call<{ presets: string[]; removed: string[]; skipped: string[] }>('providers.presets.set', { id, models })
   )
+  ipcMain.handle('providers:key:status', (_e, id: string) => call('providers.key.status', { id }))
+  ipcMain.handle('providers:key:set', (_e, id: string, key: string) => call('providers.key.set', { id, key }))
+  ipcMain.handle('providers:key:rm', (_e, id: string) => call('providers.key.rm', { id }))
+  ipcMain.handle('providers:key:inject', (_e, id: string, on: boolean) => call('providers.key.inject', { id, on }))
 
   app.whenReady().then(async () => {
     try {

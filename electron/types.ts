@@ -165,6 +165,20 @@ export interface ProviderModel {
   selected: boolean
 }
 
+/** Chave de API de um provider (Provider Hub, fase 3). */
+export interface ProviderKeyStatus {
+  id: string
+  /** claude/codex têm chave gerenciada; opencode não. */
+  supported: boolean
+  /** cofre do sistema disponível neste computador. */
+  available: boolean
+  saved: boolean
+  /** forma mascarada da chave (nunca o valor real). */
+  masked: string
+  /** injeção da chave nos cards novos ligada. */
+  inject: boolean
+}
+
 /** mem.changed do daemon: RAM por card (MB, árvore de processos) e do sistema. */
 export interface MemReport {
   cards: Record<string, number>
