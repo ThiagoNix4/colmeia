@@ -518,6 +518,41 @@ func run_(argv []string) error {
 			return fmt.Errorf("uso: colmeia %s <id>", cmd)
 		}
 		return void("card."+cmd, args{"id": p.pos[0]})
+	case "mem":
+		r, err := call("mem", nil)
+		if err != nil {
+			return err
+		}
+		if truthy(flags["json"]) {
+			b, _ := json.MarshalIndent(r, "", "  ")
+			fmt.Println(string(b))
+			return nil
+		}
+		m := asMap(r)
+		num := func(v any) float64 { f, _ := v.(float64); return f }
+		var sum float64
+		for _, cv := range asList(m["cards"]) {
+			c := asMap(cv)
+			st := fmt.Sprintf("%7.0f MB", num(c["mb"]))
+			switch {
+			case truthy(c["hibernated"]):
+				st = " hibernado"
+			case !truthy(c["alive"]):
+				st = "      saiu"
+			}
+			sum += num(c["mb"])
+			fmt.Printf("%s  %s %s\n", mstr(c, "id"), padEnd(mstr(c, "title"), 26), st)
+		}
+		avail, total := num(m["availMB"]), num(m["totalMB"])
+		if total == 0 {
+			fmt.Println("(medição de RAM indisponível nesta plataforma)")
+			return nil
+		}
+		fmt.Printf("cards: %.0f MB · sistema: %.0f MB livres de %.0f MB", sum, avail, total)
+		if avail < num(m["lowMB"]) {
+			fmt.Print("  ⚠ RAM apertada (agentes ociosos hibernam)")
+		}
+		fmt.Println()
 	case "sessions":
 		r, err := call("sessions", nil)
 		if err != nil {

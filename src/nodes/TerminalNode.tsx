@@ -7,6 +7,18 @@ import { useStore, type CardNode } from '../store'
 import { subscribe } from '../terminalBus'
 import Ports from '../components/Ports'
 import { installXtermZoomFix } from '../xtermZoomFix'
+import { useMem, fmtMB } from '../memBus'
+
+// RAM do card (árvore de processos); componente próprio para só ele re-renderizar a cada medição.
+const CardMem = ({ id }: { id: string }) => {
+  const mb = useMem()?.cards[id]
+  if (!mb) return null
+  return (
+    <span className={`card-mem ${mb >= 1500 ? 'heavy' : ''}`} title="RAM deste card (processo e filhos)">
+      {fmtMB(mb)}
+    </span>
+  )
+}
 
 installXtermZoomFix() // clique/seleção do terminal na célula certa com o canvas em zoom
 
@@ -305,6 +317,7 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
         <span className={`status ${data.status}`}>
           {data.status === 'exited' ? `saiu ${data.exitCode ?? ''}` : data.status === 'starting' ? 'iniciando' : data.status === 'hibernated' ? '💤 hibernado' : 'ativo'}
         </span>
+        {data.status === 'running' && <CardMem id={id} />}
         <span className="spacer" />
         <code className="card-id" title="ID para a CLI colmeia">
           {id}

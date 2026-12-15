@@ -331,6 +331,8 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		return s.wsRootCmd(from, cmd, a)
 	case "card.hibernate", "card.wake", "hibernate.get":
 		return s.hibernateCmd(from, cmd, a)
+	case "mem":
+		return s.memCmd()
 	case "ping":
 		s.mu.Lock()
 		av := s.cfg.AppVersion

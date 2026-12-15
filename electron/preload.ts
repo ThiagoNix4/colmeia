@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { CanvasEvent, LinkEdge, CardInfo, NoteCard, Preset, SpawnRequest, UsageReport, UsageSettings, Workspace } from './types'
+import type { CanvasEvent, LinkEdge, CardInfo, MemReport, NoteCard, Preset, SpawnRequest, UsageReport, UsageSettings, Workspace } from './types'
 
 const on = <A extends unknown[]>(channel: string, cb: (...args: A) => void) => {
   const fn = (_e: IpcRendererEvent, ...args: unknown[]) => cb(...(args as A))
@@ -80,6 +80,10 @@ const api = {
     get: (): Promise<UsageReport> => ipcRenderer.invoke('usage:get'),
     setSettings: (s: UsageSettings): Promise<UsageReport> => ipcRenderer.invoke('usage:setSettings', s),
     onChange: (cb: (r: UsageReport) => void) => on('usage:changed', cb)
+  },
+  mem: {
+    /** RAM por card + do sistema (push do daemon a cada ~15 s). */
+    onChange: (cb: (r: MemReport) => void) => on('mem:changed', cb)
   }
 }
 

@@ -206,14 +206,21 @@ func (s *Server) hibernateSweep(min int) {
 	}
 }
 
-// sweepSafe: um passe do sweeper; panic vira log (sem isso, um panic aqui derruba o daemon e todos os cards).
+// sweepSafe: um passe do sweeper (hibernação por tempo, depois RAM); panic vira log
+// (sem isso, um panic aqui derruba o daemon e todos os cards).
 func (s *Server) sweepSafe() {
+	min := store.HibernateMin()
+	safely("sweeper", func() { s.hibernateSweep(min) })
+	safely("monitor de RAM", func() { s.memPass(min) })
+}
+
+func safely(what string, f func()) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("panic no sweeper: %v\n%s", r, debug.Stack())
+			log.Printf("panic no %s: %v\n%s", what, r, debug.Stack())
 		}
 	}()
-	s.hibernateSweep(store.HibernateMin())
+	f()
 }
 
 func (s *Server) sweeper(stop <-chan struct{}) {

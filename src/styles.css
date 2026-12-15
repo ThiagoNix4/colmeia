@@ -272,3 +272,6 @@ button.icon.danger:hover { color: var(--danger); }
 .card.hibernated { opacity: 0.55; }
 .status.hibernated { color: var(--muted); }
 .card-header button.icon.on { color: #e5c07b; }
+.mem-pill { border: 1px solid transparent; border-radius: 6px; cursor: default; }
+.card-mem { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.card-mem.heavy { color: #e5a13a; }

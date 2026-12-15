@@ -302,6 +302,9 @@ function daemonMain() {
       case 'usage.changed':
         send('usage:changed', m.report)
         break
+      case 'mem.changed':
+        send('mem:changed', { cards: m.cards ?? {}, availMB: m.availMB, totalMB: m.totalMB, lowMB: m.lowMB, relieved: m.relieved })
+        break
       case 'ui.req':
         if (m.op === 'screenshot') {
           const rid = m.rid

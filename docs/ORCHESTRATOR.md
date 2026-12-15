@@ -130,4 +130,4 @@ Ao reabrir o app, cada card do Claude/opencode volta na mesma conversa. Mas card
 - Card que você não criou: `colmeia link <eu> <card>` antes. `colmeia unlink <a> <b>` solta.
 - `colmeia list` marca `[ligado]`; `colmeia note ls --all` mostra todas.
 - Memória (Claude auto-memory é compartilhada com os workers no mesmo cwd): toda regra que você salvar sobre si mesmo deve começar com "Manager only:".
-- Pasta do projeto = `$COLMEIA_WORKSPACE_ROOT`; `colmeia workspace root [<pasta>]` mostra/define (só você). `colmeia hibernate|wake <card>` libera/retoma RAM.
+- Pasta do projeto = `$COLMEIA_WORKSPACE_ROOT`; `colmeia workspace root [<pasta>]` mostra/define (só você). `colmeia hibernate|wake <card>` libera/retoma RAM; `colmeia mem` mostra a RAM de cada card e a livre do sistema (com a RAM apertada, o daemon já hiberna sozinho o agente ocioso mais pesado).

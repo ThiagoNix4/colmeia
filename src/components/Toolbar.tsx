@@ -3,6 +3,7 @@ import { useStore } from '../store'
 import Logo from './Logo'
 import AgentsMenu from './AgentsMenu'
 import UsageMeter from './UsageMeter'
+import MemMeter from './MemMeter'
 
 interface Props {
   onNewCard: (presetId: string) => void
@@ -126,6 +127,7 @@ export default function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCre
 
       <span className="spacer" />
 
+      <MemMeter />
       <UsageMeter />
 
       <select

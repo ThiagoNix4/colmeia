@@ -143,3 +143,14 @@ export interface UsageReport {
 export interface UsageSettings {
   opencodeDailyLimit?: number
 }
+
+/** mem.changed do daemon: RAM por card (MB, árvore de processos) e do sistema. */
+export interface MemReport {
+  cards: Record<string, number>
+  availMB: number
+  totalMB: number
+  /** abaixo disso a RAM está apertada e agentes ociosos hibernam */
+  lowMB: number
+  /** card hibernado neste passe para liberar RAM */
+  relieved?: string
+}
