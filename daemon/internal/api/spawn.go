@@ -184,8 +184,15 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 			"$null=chcp 65001; [Console]::InputEncoding=[Console]::OutputEncoding=$OutputEncoding=New-Object System.Text.UTF8Encoding $false"}
 	}
 	env := map[string]string{}
-	for _, kv := range os.Environ() {
-		if k, v, ok := strings.Cut(kv, "="); ok && !strings.HasPrefix(k, "ELECTRON_") && k != "CHROME_DESKTOP" {
+	osEnv := os.Environ()
+	nested := false
+	for _, kv := range osEnv {
+		if k, _, _ := strings.Cut(kv, "="); k == "CLAUDECODE" {
+			nested = true
+		}
+	}
+	for _, kv := range osEnv {
+		if k, v, ok := strings.Cut(kv, "="); ok && !skipInheritedEnv(k, nested) {
 			env[k] = v
 		}
 	}

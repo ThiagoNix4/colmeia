@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -133,6 +134,10 @@ func main() {
 	killChildren(infos, true)
 	tm.FlushAll()
 	clearPid(lock, pidf)
+	// O lock precisa viver até aqui. No Windows writePid/clearPid não usam o *os.File, então sem isto
+	// o GC fecha o handle (finalizer) pouco depois do início: o lock "solta" com o daemon vivo,
+	// `colmeiad --stop` responde "não está rodando" e um segundo daemon consegue subir.
+	runtime.KeepAlive(lock)
 }
 
 // binVersion: sha256 (12 hex) do executável — muda a cada build.

@@ -20,7 +20,8 @@ status: ✓ done | ~ partial | todo
 
 extra (2026-12-15)
 - ✓ hibernate timeout path tested (term/hibernate_timeout_test.go)
-- ✓ `colmeiad --stop` on Windows works (earlier failure was a test shell with another COLMEIA_INSTANCE/XDG_CONFIG_HOME)
+- ✓ [P0] Windows: GC finalizer closed the pidfile lock handle minutes after start → `colmeiad --stop` said "não está rodando" and a 2nd daemon could start. Fix: runtime.KeepAlive(lock) (cmd/colmeiad/main.go)
+- ✓ [P1] cards inherited Claude Code session markers (CLAUDECODE, CLAUDE_CODE_CHILD_SESSION…) when the app was launched from inside Claude Code → card claude turned transcript saving off → --resume/hibernate lost history. Fix: api/env_inherit.go + test
 - ✓ CI workflow .github/workflows/ci.yml (go vet/test Linux+Windows, gofmt, typecheck, electron-vite build)
 - todo Provider Hub (spec in note "Backlog Produto")
 - todo RAM: NODE_OPTIONS heap cap for claude cards (needs stability test), Electron js-flags
