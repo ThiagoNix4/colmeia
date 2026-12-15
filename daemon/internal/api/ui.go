@@ -14,6 +14,7 @@ import (
 	"colmeia/daemon/internal/links"
 	"colmeia/daemon/internal/notes"
 	"colmeia/daemon/internal/store"
+	"colmeia/daemon/internal/term"
 	"colmeia/daemon/internal/usage"
 )
 
@@ -111,7 +112,14 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 		if err := s.checkPresetModel(in.Preset, in.Model); err != nil {
 			return nil, err
 		}
-		replay, info, err := t.Ensure(s.buildSpawn(in))
+		// pty vivo (e não obsoleto): só anexa, sem remontar comando/servidor/sessão a cada remount
+		req := term.SpawnReq{ID: in.ID, Cols: in.Cols, Rows: in.Rows}
+		if cur, ok := t.Get(in.ID); !ok || !cur.Alive || (in.FreshBefore > 0 && cur.Created.Before(time.UnixMilli(in.FreshBefore))) {
+			req = s.buildSpawn(in)
+		} else if in.FreshBefore > 0 {
+			req.FreshBefore = time.UnixMilli(in.FreshBefore)
+		}
+		replay, info, err := t.Ensure(req)
 		if err != nil {
 			return nil, err
 		}

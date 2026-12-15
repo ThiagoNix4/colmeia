@@ -14,3 +14,5 @@ daemon/colmeiad.exe
 .idea/
 Thumbs.db
 .DS_Store
+cli/bin/
+cli/colmeia.exe

@@ -10,6 +10,9 @@ import { installXtermZoomFix } from '../xtermZoomFix'
 
 installXtermZoomFix() // clique/seleção do terminal na célula certa com o canvas em zoom
 
+// Linhas de scrollback do xterm (manter igual ao daemon).
+const SCROLLBACK_LINES = 1500
+
 const THEME = {
   background: '#12151c',
   foreground: '#d8dee9',
@@ -62,7 +65,7 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
       fontSize: 13,
       lineHeight: 1.15,
       cursorBlink: true,
-      scrollback: 5000,
+      scrollback: SCROLLBACK_LINES,
       allowProposedApi: true,
       theme: THEME
     })

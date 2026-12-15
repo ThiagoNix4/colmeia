@@ -192,7 +192,7 @@ func managerBase(tool, model string) string {
 		return "gemini" + mf("-m") + " -i " + o
 	}
 	// sem subagents nativos: todo trabalho delegado roda em cards (o preset é regerado a cada load → migra o salvo)
-	return "claude --disallowedTools Agent" + mf("--model") + " --effort medium --append-system-prompt " + o
+	return "claude --disallowedTools Agent --allowedTools \"Bash(colmeia:*)\"" + mf("--model") + " --effort medium --append-system-prompt " + o
 }
 
 const reviewerID = "claude-reviewer"

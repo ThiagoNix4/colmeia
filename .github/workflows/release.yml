@@ -1,0 +1,73 @@
+# Release: ao empurrar uma tag v*, testa, empacota (Linux + Windows) e anexa à GitHub Release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da release, por exemplo v0.1.5"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: linux
+          - os: windows-latest
+            target: windows
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+
+      - name: Dependências
+        run: npm ci
+
+      - name: Testes Go
+        working-directory: daemon
+        run: go test ./...
+
+      # Linux: app + colmeiad + cli/bin/colmeia (Go) → AppImage e .deb
+      - name: Build Linux
+        if: matrix.target == 'linux'
+        run: |
+          npm run build
+          npx electron-builder --linux --x64 --publish never
+
+      # Windows: colmeiad.exe + cli/colmeia.exe (Go) + ConPTY → NSIS e portable
+      - name: Build Windows
+        if: matrix.target == 'windows'
+        run: npm run dist:win -- --publish never
+
+      - name: Anexar à release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
+          if [ "${{ matrix.target }}" = linux ]; then
+            gh release upload "$TAG" dist/*.AppImage dist/*.deb --clobber
+          else
+            gh release upload "$TAG" dist/Colmeia-Setup-*.exe dist/Colmeia-*-portable.exe --clobber
+          fi

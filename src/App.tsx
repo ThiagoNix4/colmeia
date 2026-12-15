@@ -474,6 +474,7 @@ export default function App() {
             nodes={shownNodes}
             edges={edges}
             nodeTypes={nodeTypes}
+            onlyRenderVisibleElements // card fora da tela desmonta o xterm; remonta com replay do daemon (TerminalNode ensure)
             edgeTypes={edgeTypes}
             defaultEdgeOptions={defaultEdgeOptions}
             connectionMode={ConnectionMode.Loose}

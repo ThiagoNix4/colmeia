@@ -308,6 +308,12 @@ func (s *Server) resetCmd(presetID string) (string, error) {
 	return "", fmt.Errorf("clear: ferramenta não suportada (%q)", tool)
 }
 
+// isClaudePreset: preset do card é da ferramenta claude.
+func (s *Server) isClaudePreset(presetID string) bool {
+	r, err := s.resetCmd(presetID)
+	return err == nil && r == "/clear"
+}
+
 func numArg(a Args, k string, def float64) float64 {
 	if f, ok := a[k].(float64); ok {
 		return f
@@ -503,7 +509,10 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 			s.cardModel[id] = model
 			s.mu.Unlock()
 		}
+		s.titleMu.Lock() // reserva o título até o card existir
+		title = s.uniqueTitle(t, title)
 		_, info, err := t.Ensure(s.buildSpawn(spawnIn{ID: id, Preset: presetID, Title: title, Cwd: cwd, Cols: 110, Rows: 32, Model: model}))
+		s.titleMu.Unlock()
 		if err != nil {
 			return nil, err
 		}
@@ -544,6 +553,9 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := trustBlocked(t, id); err != nil {
+			return nil, err
+		}
 		if !t.Send(id, text, a["enter"] != false) {
 			return nil, errors.New("card encerrado")
 		}
@@ -562,6 +574,9 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		}
 		reset, err := s.resetCmd(info.Preset)
 		if err != nil {
+			return nil, err
+		}
+		if err := trustBlocked(t, id); err != nil {
 			return nil, err
 		}
 		if !t.Send(id, reset, true) {
@@ -612,10 +627,21 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		}
 		self, _ := a["exclude"].(string)
 		sent := []string{}
+		blocked := []string{}
 		for _, id := range ids {
-			if id != self && t.Send(id, text, a["enter"] != false) {
+			if id == self {
+				continue
+			}
+			if err := trustBlocked(t, id); err != nil {
+				blocked = append(blocked, err.Error())
+				continue
+			}
+			if t.Send(id, text, a["enter"] != false) {
 				sent = append(sent, id)
 			}
+		}
+		if len(blocked) > 0 {
+			return Args{"sent": sent, "blocked": blocked}, nil
 		}
 		return Args{"sent": sent}, nil
 	case "read":
@@ -662,7 +688,7 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		anyMode := a["mode"] == "any"
 		out := make(chan Args, len(ids))
 		for _, id := range ids {
-			go func(id string) { out <- waitOne(t, id, idle, timeout) }(id)
+			go func(id string) { out <- waitOne(t, s.isClaudePreset, id, idle, timeout) }(id)
 		}
 		results := []Args{}
 		for range ids {
@@ -881,4 +907,33 @@ func noteMap(n notes.NoteCard, linked *bool) Args {
 		m["linked"] = *linked
 	}
 	return m
+}
+
+// uniqueTitle: acrescenta -2, -3… se outro card já usa o título.
+func (s *Server) uniqueTitle(t term.Manager, title string) string {
+	used := map[string]bool{}
+	for _, c := range t.List() {
+		used[strings.ToLower(c.Title)] = true
+	}
+	out := title
+	for n := 2; used[strings.ToLower(out)]; n++ {
+		out = fmt.Sprintf("%s-%d", title, n)
+	}
+	return out
+}
+
+// trustBlocked: erro se o diálogo de confiança do Claude está na tela do card.
+func trustBlocked(t term.Manager, id string) error {
+	text, _ := t.ReadScreen(id)
+	title := id
+	if info, ok := t.Get(id); ok && info.Title != "" {
+		title = info.Title
+	}
+	if trustDialog(text) {
+		return fmt.Errorf("accept trust dialog in card %s", title)
+	}
+	if line := openMenu(text); line != "" {
+		return fmt.Errorf("card %s has an open menu (%s); answer it in the card or 'colmeia key %s esc'", title, line, id)
+	}
+	return nil
 }

@@ -18,7 +18,7 @@ Você é um worker num card do Colmeia, comandado pelo Gerente. Faça só a sua 
 
 ## Escopo
 - Edite só os arquivos que o PLAN/prompt atribui a você. Um arquivo, um dono.
-- Confira com `npx tsc --noEmit -p tsconfig.json` (CLI: `node --check cli/colmeia.mjs`), salvo se o prompt disser que o Verificador faz.
+- Confira com `npx tsc --noEmit -p tsconfig.json` (CLI: `cd daemon && go vet ./cmd/colmeia`), salvo se o prompt disser que o Verificador faz.
 - Não rode `npm run build` (só se for `verifier` e pedirem), não reinicie/feche o app Colmeia, não faça commit, não instale dependência.
 - Travou 2× no mesmo erro: pare e responda `BLOCKED: <1 linha>`; o Gerente escala.
 - Estilo: TypeScript estrito, comentários curtos em português, escrita atômica (`.tmp` + `rename`).
@@ -38,6 +38,7 @@ Você é um worker num card do Colmeia, comandado pelo Gerente. Faça só a sua 
 - Ao escrever em nota: inglês telegráfico (sem artigos, `chave: valor`, `→ ✓ ✗`). Nota é para outros agents → só inglês.
 - Sua memória = notas; a conversa será limpa (`clear`) quando o Gerente terminar com você. Comece com `colmeia note ls`, leia só a nota relevante, use `rg` nos arquivos de nota, nunca despeje tudo.
 - Ao terminar: aprendeu algo caro/reutilizável → `colmeia note append <nota> "..."` (1–2 linhas telegráficas), depois `RESUMO:`.
+- Dúvida de uso: `colmeia <cmd> --help`. Inventário curto: `colmeia agents --short`.
 - Sem link, o comando falha com `sem link: ...`: avise o Gerente em vez de insistir.
 
 ## Continuidade

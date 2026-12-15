@@ -6,12 +6,12 @@ Canvas espacial onde cada card é um terminal real (PTY). Um card **Gerente** (C
 Electron + electron-vite, React 19, `@xyflow/react` (canvas), `@xterm/xterm` (UI), zustand, TypeScript estrito. Backend: daemon Go `colmeiad` (`daemon/`, PTY via `creack/pty`).
 
 ## Processos
-Fluxo: Electron UI (`src/`) → preload IPC → `electron/main.ts` (ponte fina, `daemonClient.ts`) → daemon Go `colmeiad` (`daemon/`) ← CLI `cli/colmeia.mjs`.
+Fluxo: Electron UI (`src/`) → preload IPC → `electron/main.ts` (ponte fina, `daemonClient.ts`) → daemon Go `colmeiad` (`daemon/`) ← CLI `colmeia` (Go, `daemon/cmd/colmeia`, binário em `cli/colmeia`).
 - **colmeiad** (Go): dono dos PTYs, workspaces, notas e do socket Unix `$XDG_RUNTIME_DIR/colmeia.sock`. Os processos dos cards sobrevivem ao app.
 - **Main** (Node): só ponte para o daemon (`main.ts`, `daemonClient.ts`), janela e IPC.
 - **Preload**: `window.canvas` (`pty`, `app`, `presets`, `ws`) via `contextBridge`.
 - **Renderer**: React Flow + xterm por card; autosave do workspace com debounce de 1 s.
-- **CLI** (`cli/colmeia.mjs`): processo separado; uma linha JSON por conexão no socket.
+- **CLI** (`daemon/cmd/colmeia`): processo separado; uma linha JSON por conexão no socket.
 
 ## Arquivos-chave
 | Arquivo | Papel |

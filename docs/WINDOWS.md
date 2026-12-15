@@ -19,7 +19,7 @@ Windows 10/11 x64. O app empacota tudo que os cards de terminal precisam (UI Ele
 
 Depois de instalar algo, **feche e reabra o Colmeia** (os cards herdam o PATH do momento em que o daemon subiu; se o PATH mudou, use "Reiniciar daemon" no aviso ou reinicie o Windows).
 
-A CLI `colmeia` e a linha de status do Claude (que também alimenta o medidor de uso) **não precisam de Node.js**: `cli\colmeia.cmd` e `cli\colmeia-statusline.cmd` usam o `node` do PATH se existir e, senão, o próprio `Colmeia.exe` em modo Node (variável `COLMEIA_NODE`, definida pelo app).
+A CLI `colmeia` é um binário Go (`cli\colmeia.exe`, sem Node.js). A linha de status do Claude (que também alimenta o medidor de uso) usa o `node` do PATH se existir e, senão, o próprio `Colmeia.exe` em modo Node (variável `COLMEIA_NODE`, definida pelo app).
 
 ## Como funciona (resumo)
 

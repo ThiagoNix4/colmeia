@@ -29,7 +29,7 @@ Por camada (backend / CLI / frontend / docs), nunca metade de um arquivo. Leitur
 ```sh
 npx tsc --noEmit -p tsconfig.json
 npm run build
-node --check cli/colmeia.mjs
+(cd daemon && go vet ./cmd/colmeia)
 ```
 Com o app aberto: `colmeia spawn shell --title Teste`, `colmeia ask Teste "echo ok" --result`, `colmeia kill Teste`. Confira persistência ao trocar de workspace/reabrir e regressão dos comandos antigos.
 

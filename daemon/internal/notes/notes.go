@@ -279,8 +279,6 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
-func NewID() string { return newID() }
-
 func Create(ws, title string, body *string) (NoteCard, error) {
 	mu.Lock()
 	defer mu.Unlock()
