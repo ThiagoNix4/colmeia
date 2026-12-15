@@ -42,6 +42,8 @@ button.primary { background: var(--gold); color: #1a1405; border-color: var(--go
   box-shadow: 0 0 8px var(--accent);
 }
 .cwd-btn { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.keep-toggle { display: flex; align-items: center; gap: 5px; cursor: pointer; color: var(--muted); white-space: nowrap; }
+.keep-toggle input { accent-color: var(--gold); }
 select, .ws-input {
   background: var(--panel-2); border: 1px solid var(--border); border-radius: 7px; padding: 5px 8px;
 }

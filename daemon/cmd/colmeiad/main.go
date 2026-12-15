@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -111,7 +112,13 @@ func main() {
 	if a, err := filepath.Abs(*cli); err == nil && *cli != "" {
 		*cli = a
 	}
-	srv := api.New(api.Config{Term: tm, SockPath: *sock, DocsDir: *docs, CliDir: *cli, DaemonPid: os.Getpid(), Version: version, AppVersion: *appv})
+	ch := make(chan os.Signal, 1)
+	srv := api.New(api.Config{Term: tm, SockPath: *sock, DocsDir: *docs, CliDir: *cli, DaemonPid: os.Getpid(), Version: version, AppVersion: *appv, Quit: func() {
+		select {
+		case ch <- os.Interrupt:
+		default:
+		}
+	}})
 	if err := srv.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, "socket:", err)
 		os.Exit(1)
@@ -120,10 +127,10 @@ func main() {
 	writePid(lock, pidf, os.Getpid())
 	fmt.Println("colmeiad pronto:", *sock, "pid", os.Getpid())
 
-	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	notifyStop(ch) // Windows: evento de parada graceful (sem SIGTERM)
-	<-ch
+	sig := <-ch
+	log.Printf("encerrando (%v)", sig)
 
 	// shutdown: histórico em disco, depois derruba os filhos (sem apagar histórico)
 	srv.Close()
@@ -134,6 +141,7 @@ func main() {
 	killChildren(infos, true)
 	tm.FlushAll()
 	clearPid(lock, pidf)
+	log.Printf("encerrado")
 	// O lock precisa viver até aqui. No Windows writePid/clearPid não usam o *os.File, então sem isto
 	// o GC fecha o handle (finalizer) pouco depois do início: o lock "solta" com o daemon vivo,
 	// `colmeiad --stop` responde "não está rodando" e um segundo daemon consegue subir.

@@ -565,6 +565,33 @@ func SetHibernateMin(n int) error {
 	return writeDurable(configFile(), b)
 }
 
+// KeepDaemon: manter o daemon vivo ao fechar o app (true = fica em segundo plano). Global, em config.json.
+func KeepDaemon() bool {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	var m map[string]any
+	if b, err := os.ReadFile(configFile()); err == nil && json.Unmarshal(b, &m) == nil {
+		if k, ok := m["keepDaemon"].(bool); ok {
+			return k
+		}
+	}
+	return false
+}
+
+// SetKeepDaemon grava a configuração preservando as outras chaves.
+func SetKeepDaemon(keep bool) error {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	m := map[string]any{}
+	if b, err := os.ReadFile(configFile()); err == nil {
+		_ = json.Unmarshal(b, &m)
+	}
+	m["keepDaemon"] = keep
+	_ = os.MkdirAll(configDir(), 0o755)
+	b, _ := json.MarshalIndent(m, "", "  ")
+	return writeDurable(configFile(), b)
+}
+
 // WorkspaceExists: já há arquivo (ou .bak) em disco para o nome (vazio = último, assume que existe).
 func WorkspaceExists(name string) bool {
 	if name == "" {

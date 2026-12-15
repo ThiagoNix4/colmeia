@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { DaemonClient } from './daemonClient'
-import { INSTANCE, PRODUCT_NAME, dataDir, daemonSocketPath } from './instance'
+import { INSTANCE, PRODUCT_NAME, dataDir, configDir, daemonSocketPath } from './instance'
 import type { LinkEdge, NoteCard, Preset, SpawnRequest, UsageSettings, Workspace } from './types'
 
 // win32: named pipe por usuário e instância; unix: socket em XDG_RUNTIME_DIR (ver instance.ts)
@@ -31,6 +31,17 @@ if (!app.requestSingleInstanceLock()) {
 let win: BrowserWindow | null = null
 // pede flush síncrono do histórico ao daemon antes de sair (atribuído em daemonMain)
 let daemonFlush: () => Promise<unknown> = async () => {}
+// pede ao daemon para encerrar antes de sair (keepDaemon=false; atribuído em daemonMain)
+let daemonQuit: () => Promise<unknown> = async () => {}
+
+// keepDaemon: manter o daemon vivo ao fechar o app (true = fica em segundo plano).
+const keepDaemon = () => {
+  try {
+    return (JSON.parse(fs.readFileSync(path.join(configDir(), 'config.json'), 'utf8')) as { keepDaemon?: boolean }).keepDaemon === true
+  } catch {
+    return false
+  }
+}
 
 const send = (channel: string, ...args: unknown[]) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, ...args)
@@ -322,6 +333,7 @@ function daemonMain() {
     }
   })
   daemonFlush = () => dc.call('app.flush', {}, 3000).catch(() => {})
+  daemonQuit = () => (keepDaemon() ? Promise.resolve() : dc.quitAndWait())
 
   // Conexão caiu (fora do quit): reconecta, re-anexa e refaz o replay de todos os cards
   let reconnecting = false
@@ -373,6 +385,8 @@ function daemonMain() {
   ipcMain.on('card:focus', (_e, id: string, visible: string[]) => fire('card.focus', { id, visible }))
   ipcMain.handle('hibernate:get', () => call('hibernate.get'))
   ipcMain.handle('hibernate:set', (_e, min: number) => call('hibernate.set', { min }))
+  ipcMain.handle('keepDaemon:get', () => call('daemon.keep.get'))
+  ipcMain.handle('keepDaemon:set', (_e, keep: boolean) => call('daemon.keep.set', { keep }))
   ipcMain.handle('pty:restart', async (_e, id: string) => {
     known.delete(id) // sessão nova recomeça o contador de bytes
     const er = exitedReqs.get(id)
@@ -466,7 +480,8 @@ app.on('second-instance', () => {
 })
 
 app.on('window-all-closed', () => {
-  // Fechar a janela NÃO mata os terminais: o daemon segue vivo.
+  // Fechar a janela encerra daemon e terminais — a menos que "manter ao fechar" esteja ligado
+  // (keepDaemon=true), caso em que o daemon segue vivo em segundo plano.
   app.quit()
 })
 
@@ -476,6 +491,9 @@ let flushed = false
 let quitTimer: NodeJS.Timeout | null = null
 
 let flushing = false
+
+// Encerra o daemon (quando keepDaemon=false) e só então fecha o app.
+const finishQuit = () => void daemonQuit().then(() => app.quit())
 
 app.on('before-quit', (e) => {
   quitting = true
@@ -495,7 +513,7 @@ app.on('before-quit', (e) => {
       flushing = true
       void daemonFlush().then(() => {
         flushed = true
-        app.quit()
+        finishQuit()
       })
     }
     return
@@ -513,5 +531,5 @@ ipcMain.on('app:flushed', () => {
     quitTimer = null
   }
   // daemon: o renderer já salvou o workspace (ws.save enfileirado antes); flush do histórico e sai
-  void daemonFlush().then(() => app.quit())
+  void daemonFlush().then(() => finishQuit())
 })

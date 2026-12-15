@@ -39,6 +39,10 @@ const api = {
       get: (): Promise<{ min: number }> => ipcRenderer.invoke('hibernate:get'),
       set: (min: number): Promise<{ min: number }> => ipcRenderer.invoke('hibernate:set', min)
     },
+    keepDaemon: {
+      get: (): Promise<{ keep: boolean }> => ipcRenderer.invoke('keepDaemon:get'),
+      set: (keep: boolean): Promise<{ keep: boolean }> => ipcRenderer.invoke('keepDaemon:set', keep)
+    },
     onCanvasEvent: (cb: (ev: CanvasEvent) => void) => on('canvas:event', cb),
     /** O main pede um flush do workspace antes de fechar. Responder com flushed(). */
     onFlush: (cb: () => void) => on('app:flush', cb),

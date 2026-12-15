@@ -60,12 +60,17 @@ func (s *Server) attach(c *conn, a Args) (any, error) {
 	if v, _ := a["appVersion"].(string); v != "" {
 		s.cfg.AppVersion = v // daemon reaproveitado após update do app
 	}
+	added := false
 	if !c.ui.Load() {
 		c.ui.Store(true)
 		s.uis = append(s.uis, c)
 		s.focused, s.focusAt = nil, time.Time{} // nova UI: foco desconhecido até o primeiro card.focus
+		added = true
 	}
 	s.mu.Unlock()
+	if added {
+		s.uiAttached()
+	}
 	log.Printf("ui.attach (origem=%d)", c.origin)
 	go s.prune() // M8: sessões fora de qualquer workspace morrem (após responder)
 	h, _ := os.UserHomeDir()
@@ -109,6 +114,10 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 		return s.wsRootCmd("", cmd, a)
 	case "card.hibernate", "card.wake", "hibernate.get", "hibernate.set":
 		return s.hibernateCmd("", cmd, a)
+	case "daemon.keep.get", "daemon.keep.set":
+		return s.keepCmd("", cmd, a)
+	case "daemon.quit":
+		return s.quitCmd()
 	case "card.focus":
 		s.cardFocus(a)
 		return nil, nil

@@ -34,6 +34,7 @@ type Config struct {
 	DaemonPid  int
 	Version    string // hash do binário (ping)
 	AppVersion string // versão do app (package.json), via --app-version
+	Quit       func() // encerra o daemon sozinho (UI fechou e keepDaemon=false)
 }
 
 type Server struct {
@@ -54,6 +55,8 @@ type Server struct {
 	wq        map[string][][]byte // entrada da UI aguardando o card acordar
 	presets   []store.Preset
 	uis       []*conn
+	uiEver    bool        // pelo menos uma UI anexou desde o start (auto-saída só aí)
+	uiGraceT  *time.Timer // timer de saída após a última UI (keepDaemon=false)
 	pendingUI map[string]*pendingReq
 	cardWs    map[string]string    // card → workspace (H2)
 	cardModel map[string]string    // --model do spawn por card (reaplicado em restart/reabrir)
@@ -272,10 +275,11 @@ func trimSpace(b []byte) []byte {
 
 func (s *Server) dropConn(c *conn) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	removed := false
 	for i, u := range s.uis {
 		if u == c {
 			s.uis = append(s.uis[:i:i], s.uis[i+1:]...)
+			removed = true
 			break
 		}
 	}
@@ -284,6 +288,10 @@ func (s *Server) dropConn(c *conn) {
 			p.ch <- reply{err: "UI não está aberta"}
 			delete(s.pendingUI, rid)
 		}
+	}
+	s.mu.Unlock()
+	if removed {
+		s.uiDetached()
 	}
 }
 

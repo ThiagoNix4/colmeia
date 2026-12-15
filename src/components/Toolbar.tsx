@@ -39,6 +39,10 @@ export default function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCre
   useEffect(() => {
     window.canvas.app.hibernate.get().then((r) => setHib(r.min)).catch(() => {})
   }, [])
+  const [keep, setKeep] = useState(false)
+  useEffect(() => {
+    window.canvas.app.keepDaemon.get().then((r) => setKeep(r.keep)).catch(() => {})
+  }, [])
   const workspace = useStore((s) => s.workspace)
   const workspaces = useStore((s) => s.workspaces)
   const count = useStore((s) => s.nodes.filter((n) => n.type === 'terminal').length)
@@ -143,6 +147,19 @@ export default function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCre
           </option>
         ))}
       </select>
+
+      <label className="keep-toggle" title="Manter agentes rodando depois de fechar o Colmeia (o daemon fica em segundo plano)">
+        <input
+          type="checkbox"
+          checked={keep}
+          onChange={(e) => {
+            const k = e.target.checked
+            setKeep(k)
+            window.canvas.app.keepDaemon.set(k).then((r) => setKeep(r.keep)).catch(() => {})
+          }}
+        />
+        manter ao fechar
+      </label>
 
       <button className="ghost cwd-btn" onClick={pickDir} title="Pasta do projeto (vale para cards novos/reiniciados; reinicie os cards para aplicar)">
         📁 {shortenHome(cwd, home)}
