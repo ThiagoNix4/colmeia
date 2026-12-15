@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -205,6 +206,16 @@ func (s *Server) hibernateSweep(min int) {
 	}
 }
 
+// sweepSafe: um passe do sweeper; panic vira log (sem isso, um panic aqui derruba o daemon e todos os cards).
+func (s *Server) sweepSafe() {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("panic no sweeper: %v\n%s", r, debug.Stack())
+		}
+	}()
+	s.hibernateSweep(store.HibernateMin())
+}
+
 func (s *Server) sweeper(stop <-chan struct{}) {
 	tk := time.NewTicker(15 * time.Second) // com 1 min de limite, hiberna entre 1 min e 1 min 15 s
 	defer tk.Stop()
@@ -213,7 +224,7 @@ func (s *Server) sweeper(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-tk.C:
-			s.hibernateSweep(store.HibernateMin())
+			s.sweepSafe()
 		}
 	}
 }

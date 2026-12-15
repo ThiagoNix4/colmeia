@@ -26,6 +26,7 @@ import (
 type ocServer struct {
 	url, pass string
 	cmd       *exec.Cmd
+	kill      func() // derruba a árvore (job no Windows)
 	dead      chan struct{}
 }
 
@@ -129,7 +130,7 @@ func ocSharedURL(cfg string) (string, string) {
 	if err := c.Start(); err != nil {
 		return "", ""
 	}
-	o := &ocServer{pass: pass, cmd: c, dead: make(chan struct{})}
+	o := &ocServer{pass: pass, cmd: c, kill: bindTree(c), dead: make(chan struct{})}
 	urlCh := make(chan string, 1)
 	go func() { // lê a saída até acabar (evita travar o filho por pipe cheio)
 		sc := bufio.NewScanner(out)
@@ -157,7 +158,7 @@ func ocSharedURL(cfg string) (string, string) {
 	case <-time.After(10 * time.Second):
 	case <-o.dead:
 	}
-	_ = c.Process.Kill()
+	o.kill()
 	return "", ""
 }
 
@@ -179,9 +180,7 @@ func ocShutdown() {
 	ocMu.Lock()
 	defer ocMu.Unlock()
 	for k, o := range ocServers {
-		if o.cmd.Process != nil {
-			_ = o.cmd.Process.Kill()
-		}
+		o.kill()
 		delete(ocServers, k)
 	}
 	ocWritePids()
