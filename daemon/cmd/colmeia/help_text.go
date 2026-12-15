@@ -33,6 +33,9 @@ const helpText = `colmeia — controla o Colmeia
   colmeia unlink <a> <b>                        remove a conexão entre dois cards
   colmeia focus <id>                            centraliza o card na tela
   colmeia kill <id>                             fecha o card (mata a sessão)
+  colmeia workspace root [<pasta>]              mostra/define a pasta do projeto do workspace (define: Manager; "" limpa)
+  colmeia hibernate <id>                        encerra o processo do agente mantendo a conversa (Manager/UI)
+  colmeia wake <id>                             retoma um card hibernado na mesma conversa (Manager/UI)
   colmeia sessions                              lista os cards e se têm sessão persistente (daemon)
   colmeia detach <id>                           tira o card da tela mantendo a sessão viva (não é kill)
   colmeia screenshot [arquivo.png]              captura a janela do canvas

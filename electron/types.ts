@@ -32,9 +32,13 @@ export interface CardMeta {
   cwd: string
   /** --model do spawn (persistido no card; ausente = modelo do preset). */
   model?: string
+  /** Nunca hibernar este card por ociosidade. */
+  noHibernate?: boolean
 }
 
 export interface CardInfo extends CardMeta {
+  /** Processo encerrado por ociosidade (conversa retomada ao acordar). */
+  hibernated?: boolean
   alive: boolean
   exitCode: number | null
   pid: number | null
@@ -79,6 +83,8 @@ export interface LinkEdge {
 export interface Workspace {
   name: string
   cwd: string
+  /** Pasta do projeto (o daemon lê root, senão cwd). */
+  root?: string
   cards: WorkspaceCard[]
   edges: WorkspaceEdge[]
   viewport?: { x: number; y: number; zoom: number }

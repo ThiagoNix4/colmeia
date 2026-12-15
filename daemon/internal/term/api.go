@@ -26,9 +26,13 @@ type Info struct {
 	Offset int64
 	// Created: instante em que a sessão foi criada.
 	Created time.Time
+	// Hibernated: processo encerrado por ociosidade; o stub guarda ring/título e acorda no Ensure/Wake.
+	Hibernated bool
+	// LastActive: última saída ou entrada do PTY.
+	LastActive time.Time
 }
 
-// Event.Kind: "data" | "exit" | "title" | "resync".
+// Event.Kind: "data" | "hibernated" | "exit" | "title" | "resync".
 // Offset (data): posição do início do chunk no fluxo da sessão (mesma base de Info.Offset do Ensure).
 // "resync": o assinante ficou para trás e perdeu eventos; refaça Ensure e descarte data com fim ≤ Offset.
 type Event struct {
@@ -49,6 +53,9 @@ type Manager interface {
 	Resize(id string, cols, rows int)
 	SetMeta(id, title string)
 	Kill(id string) error
+	Hibernate(id string) error // encerra o processo, mantém stub (ring, título); sem evento exit
+	Wake(r SpawnReq) error     // recria o processo de um stub hibernado, semeando com o ring
+	Descendants(id string) int // nº de processos descendentes do shell do card (0 se parado)
 	Detach(id string)
 	FlushAll()
 	Prune(keep []string) // apaga históricos e mata sessões vivas fora de keep (exceto criadas há <30s)

@@ -130,7 +130,7 @@ export default function App() {
           width: c.width,
           height: c.height,
           dragHandle: '.card-header',
-          data: { preset: c.preset, title: c.title, cwd: c.cwd, ...(c.model ? { model: c.model } : {}), status: 'starting', exitCode: null }
+          data: { preset: c.preset, title: c.title, cwd: c.cwd, ...(c.noHibernate ? { noHibernate: true } : {}), ...(c.model ? { model: c.model } : {}), status: 'starting', exitCode: null }
         })
       ),
       ...notes.map(
@@ -149,7 +149,7 @@ export default function App() {
       ready: true,
       workspace: ws.name,
       workspaces: list.includes(ws.name) ? list : [...list, ws.name].sort(),
-      cwd: ws.cwd,
+      cwd: ws.root || ws.cwd,
       presets,
       nodes,
       edges: ws.edges
@@ -193,6 +193,40 @@ export default function App() {
         if (s.nodes !== prev.nodes || s.edges !== prev.edges || s.cwd !== prev.cwd) scheduleSave()
       }),
     [scheduleSave]
+  )
+
+  // Informa ao daemon os cards selecionados (focados) → nunca hibernam (debounce 300ms)
+  useEffect(() => {
+    let t: ReturnType<typeof setTimeout> | undefined
+    let last: string | null = null // null: primeiro relatório sai mesmo sem seleção (daemon só hiberna após ele)
+    const report = (s: ReturnType<typeof useStore.getState>) => {
+      const sel = s.nodes.filter((n) => n.type === 'terminal' && n.selected).map((n) => n.id)
+      const key = sel.join(',')
+      if (key === last) return
+      last = key
+      clearTimeout(t)
+      t = setTimeout(() => window.canvas.pty.focus(sel[0] ?? '', sel), 300)
+    }
+    // reenvia a cada 60s (daemon reiniciado/UI reanexada zera o foco)
+    const iv = setInterval(() => {
+      last = null
+      report(useStore.getState())
+    }, 60_000)
+    const unsub = useStore.subscribe((s, prev) => s.nodes !== prev.nodes && report(s))
+    return () => {
+      clearInterval(iv)
+      clearTimeout(t)
+      unsub()
+    }
+  }, [])
+
+  // Pasta do projeto alterada pela CLI (colmeia workspace root <path>)
+  useEffect(
+    () =>
+      window.canvas.app.onRootChanged((root) => {
+        if (root !== useStore.getState().cwd) useStore.getState().set({ cwd: root })
+      }),
+    []
   )
 
   // Sincroniza os pares de links com o main (permissões da CLI).
@@ -304,7 +338,7 @@ export default function App() {
       const st = useStore.getState()
       const preset = st.presets.find((p) => p.id === presetId)
       const id = await window.canvas.app.newId()
-      st.addCard({ id, preset: presetId, title: `${preset?.label ?? presetId} ${id.slice(0, 4)}`, cwd: st.cwd }, freeSpot())
+      st.addCard({ id, preset: presetId, title: `${preset?.label ?? presetId} ${id.slice(0, 4)}`, cwd: '' }, freeSpot())
     },
     [freeSpot]
   )

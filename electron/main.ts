@@ -256,6 +256,19 @@ function daemonMain() {
         if (req) void ensure(req, true).catch(() => {})
         break
       }
+      case 'pty.hibernated':
+        send('pty:hibernated', m.id)
+        break
+      case 'pty.woke': {
+        // acordado por CLI: refaz o replay e avisa a UI
+        const req = reqs.get(m.id as string)
+        if (req) void ensure(req, true).catch(() => {})
+        send('pty:woke', m.id)
+        break
+      }
+      case 'ws.changed':
+        send('ws:rootChanged', m.root)
+        break
       case 'pty.exit': {
         const xid = m.id as string
         const tail = pending.get(xid)
@@ -348,6 +361,15 @@ function daemonMain() {
     fresh.add(req.id)
     return ensure({ ...req, freshBefore: APP_START })
   })
+  ipcMain.handle('pty:wake', async (_e, id: string) => {
+    const req = reqs.get(id)
+    if (!req) return null
+    await call('card.wake', { id }) // pty.ensure em stub não acorda mais; wake explícito
+    return ensure(req, true) // replay: ring + separador
+  })
+  ipcMain.on('card:focus', (_e, id: string, visible: string[]) => fire('card.focus', { id, visible }))
+  ipcMain.handle('hibernate:get', () => call('hibernate.get'))
+  ipcMain.handle('hibernate:set', (_e, min: number) => call('hibernate.set', { min }))
   ipcMain.handle('pty:restart', async (_e, id: string) => {
     known.delete(id) // sessão nova recomeça o contador de bytes
     const er = exitedReqs.get(id)

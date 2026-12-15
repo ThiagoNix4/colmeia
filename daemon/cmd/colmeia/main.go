@@ -237,9 +237,14 @@ func run_(argv []string) error {
 			if mstr(c, "id") == self && hasSelf {
 				title += " (você)"
 			}
-			state := "saiu " + jsStr(c["exitCode"])
-			if truthy(c["alive"]) {
+			state := "saiu"
+			switch {
+			case truthy(c["hibernated"]):
+				state = "hibernado"
+			case truthy(c["alive"]):
 				state = "ativo"
+			case c["exitCode"] != nil:
+				state += " " + jsStr(c["exitCode"])
 			}
 			linked := ""
 			if truthy(c["linked"]) {
@@ -481,6 +486,38 @@ func run_(argv []string) error {
 		return void("unlink", args{"a": p.at(0), "b": p.at(1)})
 	case "focus", "kill", "detach":
 		return void(cmd, args{"id": p.at(0)})
+	case "workspace":
+		if p.s(0) != "root" {
+			return errors.New("uso: colmeia workspace root [<pasta>]")
+		}
+		var r any
+		var err error
+		if len(p.pos) > 1 {
+			dir := p.pos[1]
+			if dir != "" { // "" limpa a raiz
+				dir, _ = filepath.Abs(dir)
+			}
+			r, err = call("ws.root.set", args{"path": dir})
+		} else {
+			r, err = call("ws.root.get", nil)
+		}
+		if err != nil {
+			return err
+		}
+		m := asMap(r)
+		if root := mstr(m, "root"); root != "" {
+			if !truthy(m["exists"]) {
+				root += "  (não existe)"
+			}
+			fmt.Println(root)
+		} else {
+			fmt.Printf("(sem pasta; efetiva: %s)\n", mstr(m, "effective"))
+		}
+	case "hibernate", "wake":
+		if len(p.pos) == 0 {
+			return fmt.Errorf("uso: colmeia %s <id>", cmd)
+		}
+		return void("card."+cmd, args{"id": p.pos[0]})
 	case "sessions":
 		r, err := call("sessions", nil)
 		if err != nil {
