@@ -287,7 +287,8 @@ func isResumableAgent(p store.Preset) bool {
 		if len(f) == 0 {
 			return false
 		}
-		b := strings.ToLower(filepath.Base(f[0]))
+		// separa por / e \ em qualquer SO (preset salvo no Windows lido no Linux e vice-versa)
+		b := strings.ToLower(f[0][strings.LastIndexAny(f[0], `/\`)+1:])
 		b = strings.TrimSuffix(strings.TrimSuffix(b, ".exe"), ".cmd")
 		return b == "claude" || b == "opencode"
 	}
