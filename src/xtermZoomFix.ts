@@ -9,7 +9,8 @@
 // para o espaço sem escala do terminal. A escala é medida no próprio elemento (largura na tela ÷
 // largura de layout), então vale para qualquer zoom e não depende do estado do canvas.
 
-const EVENTS = ['mousedown', 'mousemove', 'mouseup', 'click', 'dblclick', 'contextmenu', 'auxclick', 'wheel'] as const
+// 'contextmenu' fica de fora: o menu "Criar link" do canvas usa as coordenadas reais da tela.
+const EVENTS = ['mousedown', 'mousemove', 'mouseup', 'click', 'dblclick', 'auxclick', 'wheel'] as const
 
 let dragScreen: HTMLElement | null = null // terminal onde começou o arraste (seleção continua fora dele)
 

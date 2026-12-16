@@ -208,6 +208,16 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     })
     ro.observe(host)
 
+    // Botão direito é do Colmeia (menu "Criar link"), não do programa do card. Com o mouse ligado
+    // (Claude Code, opencode) o xterm repassaria o clique e o programa colaria a área de transferência.
+    // Barrado na captura do host: o xterm (filho) e o seu mouseup no document não recebem o evento;
+    // o contextmenu segue normal para o React Flow abrir o menu.
+    const blockRight = (e: MouseEvent) => {
+      if (e.button === 2) e.stopPropagation()
+    }
+    host.addEventListener('mousedown', blockRight, true)
+    host.addEventListener('mouseup', blockRight, true)
+
     opened
       .then(() => {
         if (disposed) return
@@ -242,6 +252,8 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
       disposed = true
       clearTimeout(raf)
       ro.disconnect()
+      host.removeEventListener('mousedown', blockRight, true)
+      host.removeEventListener('mouseup', blockRight, true)
       onInput.dispose()
       unsub()
       webgl?.dispose()
