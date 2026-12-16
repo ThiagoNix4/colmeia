@@ -161,6 +161,13 @@ export interface ProviderStatus {
 /** Modelo de um provider, com custo e seleção no Hub. */
 export interface ProviderModel {
   id: string
+  /** Nome de exibição (nunca vazio). */
+  name: string
+  /** Id da seção (ex.: "opencode", "opencode-go", "claude"). */
+  group: string
+  /** Título da seção (ex.: "OpenCode Zen", "OpenCode Go", "Claude"). */
+  groupLabel: string
+  hint?: string
   free: boolean
   selected: boolean
 }

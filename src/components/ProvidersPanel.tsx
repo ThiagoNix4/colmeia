@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ProviderKeyStatus, ProviderModel, ProviderStatus } from '../../electron/types'
 import { INSTALL } from './providerInfo'
+import { AlertTriangle, Check, KeyRound, Loader2, Plug, ProviderIcon, RefreshCw } from './icons'
 
 interface TestRes {
   ok: boolean
@@ -167,41 +168,42 @@ export default function ProvidersPanel() {
   const badge = (p: ProviderStatus) => {
     switch (p.status) {
       case 'ok':
-        return <span className="pv-badge ok">✓ conectado</span>
+        return <span className="pv-badge ok"><Check size={12} /> conectado</span>
       case 'missing':
-        return <span className="pv-badge bad">✗ não encontrado</span>
+        return <span className="pv-badge bad"><AlertTriangle size={12} /> não encontrado</span>
       case 'auth':
-        return <span className="pv-badge warn">! precisa login</span>
+        return <span className="pv-badge warn"><KeyRound size={12} /> precisa login</span>
       case 'error':
-        return <span className="pv-badge bad" title={p.detail}>⚠ erro</span>
+        return <span className="pv-badge bad" title={p.detail}><AlertTriangle size={12} /> erro</span>
       default:
-        return <span className="pv-badge muted">? sem verificação</span>
+        return <span className="pv-badge muted">sem verificação</span>
     }
   }
 
   return (
     <div className="agents" ref={root}>
-      <button className="preset-btn" onClick={() => setOpen((o) => !o)} title="Providers de IA (claude, opencode, codex)">
-        🔌 Provedores
+      <button className="icon-btn" onClick={() => setOpen((o) => !o)} title="Provedores">
+        <Plug size={16} />
       </button>
       {open && (
-        <div className="agents-pop pv-pop">
+        <div className="pop pv-pop">
           <div className="pv-head">
             <span>Provedores de IA</span>
-            <button className="ghost" onClick={() => void refresh()} disabled={checking}>
-              {checking ? 'verificando…' : 'Verificar de novo'}
+            <button className="icon" onClick={() => void refresh()} disabled={checking} title="Verificar de novo">
+              <RefreshCw size={14} className={checking ? 'spin' : ''} />
             </button>
           </div>
           {!providers && <div className="agents-empty">Carregando…</div>}
           {providers?.map((p) => (
             <div key={p.id} className="pv-provider">
-              <div className="agent-row">
+              <div className="pv-provider-row">
+                <ProviderIcon id={p.id} size={22} />
                 <span className="pv-label">{p.label}</span>
                 {badge(p)}
                 {p.version && <span className="pv-version">{p.version}</span>}
                 <span className="spacer" />
-                <button className="ghost" onClick={() => void test(p.id)} disabled={testing === p.id}>
-                  {testing === p.id ? '…' : 'Testar'}
+                <button className="icon" onClick={() => void test(p.id)} disabled={testing === p.id} title="Testar">
+                  {testing === p.id ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
                 </button>
                 <button className="ghost" onClick={() => void toggleModels(p.id)}>Modelos</button>
               </div>
@@ -227,7 +229,7 @@ export default function ProvidersPanel() {
                         />
                       )}
                       {(models[p.id] ?? [])
-                        .filter((m) => !filter || m.id.toLowerCase().includes(filter.toLowerCase()))
+                        .filter((m) => !filter || m.id.toLowerCase().includes(filter.toLowerCase()) || (m.name || '').toLowerCase().includes(filter.toLowerCase()))
                         .map((m) => (
                           <label key={m.id} className="pv-model">
                             <input
@@ -237,7 +239,7 @@ export default function ProvidersPanel() {
                                 setChecked((c) => ({ ...c, [p.id]: { ...c[p.id], [m.id]: e.target.checked } }))
                               }
                             />
-                            <span className="pv-model-id">{m.id}</span>
+                            <span className="pv-model-id">{m.name || m.id}</span>
                             <span className={`pv-tag ${m.free ? 'free' : 'paid'}`}>{m.free ? 'grátis' : 'pago'}</span>
                           </label>
                         ))}
@@ -249,7 +251,7 @@ export default function ProvidersPanel() {
               )}
               {(p.id === 'claude' || p.id === 'codex') && (
                 <div className="pv-key">
-                  <div className="pv-key-title">Chave de API</div>
+                  <div className="pv-key-title"><KeyRound size={12} /> Chave de API</div>
                   {!keys[p.id] && <div className="agents-empty">…</div>}
                   {keys[p.id] && !keys[p.id].available && (
                     <div className="pv-hint">cofre do sistema indisponível neste computador</div>

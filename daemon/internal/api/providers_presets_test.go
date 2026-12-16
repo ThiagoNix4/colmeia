@@ -13,6 +13,8 @@ func newProviderServer(t *testing.T) *Server {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", t.TempDir())
+	t.Setenv("COLMEIA_OFFLINE", "1")
+	resetCatalogState(t)
 	return New(Config{Term: fakeTerm{}, SockPath: testSockPath(t), DaemonPid: 999999})
 }
 
@@ -62,7 +64,7 @@ func TestHubPresetsSetCreatesWorkers(t *testing.T) {
 	if !sonnet.Hub || sonnet.Tool != "claude" || sonnet.Model != "sonnet" {
 		t.Fatalf("sonnet = %+v", sonnet)
 	}
-	if sonnet.Label != "Claude sonnet" {
+	if sonnet.Label != "Claude Sonnet" {
 		t.Fatalf("label = %q", sonnet.Label)
 	}
 	if !strings.Contains(sonnet.Command, "WORKER.md") {

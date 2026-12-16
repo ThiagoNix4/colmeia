@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ProviderModel, ProviderStatus } from '../../electron/types'
 import { INSTALL, LOGIN_HINT } from './providerInfo'
+import { ChevronLeft, Loader2, ProviderIcon, Search, Star, TerminalSquare } from './icons'
 
 interface Props {
   onNewCard: (presetId: string) => void
@@ -12,19 +13,41 @@ interface Props {
 const cleanErr = (e: unknown) =>
   String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']*': (Error: )?/, '')
 
-const badge = (p: ProviderStatus) => {
-  switch (p.status) {
+const statusText = (status: ProviderStatus['status']) => {
+  switch (status) {
     case 'ok':
-      return <span className="ap-badge ok">conectado</span>
+      return 'conectado'
     case 'auth':
-      return <span className="ap-badge warn">sem login</span>
+      return 'sem login'
     case 'missing':
-      return <span className="ap-badge muted">não instalado</span>
+      return 'não instalado'
     case 'error':
-      return <span className="ap-badge bad">erro</span>
+      return 'erro'
     default:
-      return <span className="ap-badge muted">sem verificação</span>
+      return 'sem verificação'
   }
+}
+
+const statusTone = (status: ProviderStatus['status']) => {
+  switch (status) {
+    case 'ok':
+      return 'ok'
+    case 'auth':
+      return 'warn'
+    case 'missing':
+      return 'muted'
+    case 'error':
+      return 'bad'
+    default:
+      return 'muted'
+  }
+}
+
+// o selo "Grátis" já diz isso: tira o "Free"/"(free)" do fim do nome
+const shortName = (m: ProviderModel) => {
+  const name = m.name || m.id
+  if (!m.free) return name
+  return name.replace(/\s*[(-]?\s*free\s*\)?$/i, '') || name
 }
 
 export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
@@ -35,7 +58,9 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
   const [filter, setFilter] = useState('')
   const [opening, setOpening] = useState<string | null>(null)
   const [error, setError] = useState('')
+  const [highlight, setHighlight] = useState<string | null>(null)
   const filterRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
 
   const [loadErr, setLoadErr] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -102,8 +127,30 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
 
   const current = providers?.find((p) => p.id === selected)
   const list = models[selected] ?? []
-  const showFilter = list.length > 8
-  const filtered = showFilter && filter ? list.filter((m) => m.id.toLowerCase().includes(filter.toLowerCase())) : list
+  const filtered = useMemo(() => {
+    const f = filter.trim().toLowerCase()
+    if (!f) return list
+    return list.filter(
+      (m) =>
+        (m.name || '').toLowerCase().includes(f) ||
+        m.id.toLowerCase().includes(f) ||
+        (m.groupLabel || '').toLowerCase().includes(f)
+    )
+  }, [list, filter])
+
+  // mantém o destaque dentro da lista visível (volta ao primeiro quando troca provider/filtro)
+  useEffect(() => {
+    const ids = new Set(filtered.map((m) => m.id))
+    setHighlight((h) => (h && ids.has(h) ? h : filtered[0]?.id ?? null))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, filter, models])
+
+  // rola a linha destacada para dentro da área visível
+  useEffect(() => {
+    if (!highlight) return
+    const el = listRef.current?.querySelector(`[data-id="${highlight}"]`)
+    el?.scrollIntoView({ block: 'nearest' })
+  }, [highlight])
 
   const selectProvider = (id: string) => {
     setSelected(id)
@@ -123,90 +170,164 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
     }
   }
 
+  const move = (dir: number) => {
+    if (!filtered.length) return
+    const idx = highlight ? filtered.findIndex((m) => m.id === highlight) : -1
+    const next = Math.min(filtered.length - 1, Math.max(0, idx + dir))
+    setHighlight(filtered[next].id)
+  }
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      move(1)
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      move(-1)
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      if (highlight) void choose(selected, highlight)
+    }
+  }
+
+  // mostra o id como segunda linha só quando agrega (sempre p/ opencode, nunca p/ claude)
+  const showId = (m: ProviderModel) => {
+    if (selected.startsWith('claude')) return false
+    if (selected.startsWith('opencode')) return true
+    return (m.name || m.id) !== m.id
+  }
+
+  // agrupa as linhas por `group`, inserindo o cabeçalho de seção a cada mudança
+  const rows: React.ReactNode[] = []
+  let lastGroup = ''
+  for (const m of filtered) {
+    if (m.group !== lastGroup) {
+      lastGroup = m.group
+      rows.push(
+        <div key={`g-${m.group}`} className="ap-group">
+          {m.groupLabel || m.group}
+        </div>
+      )
+    }
+    rows.push(
+      <button
+        key={m.id}
+        data-id={m.id}
+        className={`ap-model${highlight === m.id ? ' on' : ''}`}
+        disabled={opening !== null}
+        onClick={() => void choose(selected, m.id)}
+        onMouseEnter={() => setHighlight(m.id)}
+      >
+        <span className="radio" />
+        <span className="ap-model-body">
+          <span className="ap-model-top">
+            <span className="ap-model-name">{shortName(m)}</span>
+            {m.hint && <span className="ap-model-hint">{m.hint}</span>}
+          </span>
+          {showId(m) && <span className="ap-model-id">{m.id}</span>}
+        </span>
+        {opening === m.id ? (
+          <span className="ap-opening">
+            <Loader2 size={13} className="spin" /> abrindo…
+          </span>
+        ) : (
+          <>
+            {m.free && <span className="ap-tag-free">Grátis</span>}
+            {m.selected && <Star size={13} className="ap-star" />}
+          </>
+        )}
+      </button>
+    )
+  }
+
   return (
     <div className="ap-picker">
       <div className="ap-head">
-        <span>Novo agente</span>
-        <button className="ghost" onClick={onBack}>
-          ← Voltar
+        <button className="icon" onClick={onBack} title="Voltar">
+          <ChevronLeft size={16} />
         </button>
+        <span>Novo agente</span>
       </div>
       <div className="ap-body">
-        <div className="ap-providers">
-          {!providers && !loadErr && <div className="agents-empty">carregando…</div>}
+        <div className="ap-rail">
+          {!providers && !loadErr && <Loader2 size={16} className="spin ap-rail-loading" />}
           {!providers && loadErr && (
-            <div className="agents-empty">
+            <div className="ap-rail-error" title={loadErr}>
+              <span className="ap-dot bad" />
+            </div>
+          )}
+          {providers?.map((p) => (
+            <button
+              key={p.id}
+              className={`ap-rail-btn${selected === p.id ? ' on' : ''}`}
+              onClick={() => selectProvider(p.id)}
+              title={`${p.label} · ${statusText(p.status)}`}
+            >
+              <ProviderIcon id={p.id} size={26} />
+              <span className={`ap-dot ${statusTone(p.status)}`} />
+            </button>
+          ))}
+        </div>
+        <div className="ap-main">
+          {!providers && !loadErr && <div className="ap-loading">carregando…</div>}
+          {!providers && loadErr && (
+            <div className="ap-loading">
               Não consegui ler os provedores: {loadErr}
               <button className="ghost" onClick={() => setAttempt((n) => n + 1)}>
                 tentar de novo
               </button>
             </div>
           )}
-          {providers?.map((p) => (
-            <button
-              key={p.id}
-              className={`ap-provider${selected === p.id ? ' on' : ''}`}
-              onClick={() => selectProvider(p.id)}
-            >
-              <span className="ap-provider-label">{p.label}</span>
-              {badge(p)}
-            </button>
-          ))}
-        </div>
-        <div className="ap-models">
-          {selected && current?.status === 'missing' ? (
+          {providers && selected && current && (
             <>
-              <div className="ap-empty">Não instalado</div>
-              <div className="ap-hint">{INSTALL[selected]}</div>
-            </>
-          ) : loading === selected ? (
-            <div className="agents-empty">carregando…</div>
-          ) : selected ? (
-            <>
-              {current?.status === 'auth' && (
-                <div className="ap-hint">
-                  faça login no terminal: <code>{LOGIN_HINT[selected]}</code>
-                </div>
-              )}
-              {showFilter && (
-                <input
-                  ref={filterRef}
-                  className="pv-filter"
-                  placeholder="filtrar modelos…"
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                  autoFocus
-                />
-              )}
-              <div className="ap-models-list">
-                {filtered.map((m) => (
-                  <button
-                    key={m.id}
-                    className="ap-model"
-                    disabled={opening !== null}
-                    onClick={() => void choose(selected, m.id)}
-                  >
-                    <span className="ap-model-id">{m.id}</span>
-                    {opening === m.id ? (
-                      <span className="ap-opening">abrindo…</span>
-                    ) : (
-                      <>
-                        <span className={`pv-tag ${m.free ? 'free' : 'paid'}`}>{m.free ? 'grátis' : 'pago'}</span>
-                        {m.selected && <span className="ap-saved">★ salvo</span>}
-                      </>
-                    )}
-                  </button>
-                ))}
-                {filtered.length === 0 && <div className="agents-empty">Sem modelos</div>}
+              <div className="ap-provider-head">
+                <span className="ap-provider-title">{current.label}</span>
+                {current.version && <span className="ap-provider-version">{current.version}</span>}
+                {current.status !== 'ok' && <span className={`ap-status ${statusTone(current.status)}`}>{statusText(current.status)}</span>}
               </div>
+              {current.status === 'missing' ? (
+                <div className="ap-hint">{INSTALL[selected]}</div>
+              ) : (
+                <>
+                  {current.status === 'auth' && (
+                    <div className="ap-hint">
+                      faça login no terminal: <code>{LOGIN_HINT[selected]}</code>
+                    </div>
+                  )}
+                  <div className="ap-search">
+                    <Search size={14} />
+                    <input
+                      ref={filterRef}
+                      placeholder="Pesquisar modelos"
+                      value={filter}
+                      onChange={(e) => setFilter(e.target.value)}
+                      onKeyDown={onKeyDown}
+                      autoFocus
+                    />
+                  </div>
+                  {loading === selected ? (
+                    <div className="ap-models-list">
+                      {Array.from({ length: 6 }).map((_, i) => (
+                        <div key={i} className="ap-skeleton" />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="ap-models-list" ref={listRef}>
+                      {rows}
+                      {filtered.length === 0 && <div className="ap-loading">Nenhum modelo encontrado</div>}
+                    </div>
+                  )}
+                </>
+              )}
             </>
-          ) : null}
+          )}
+          {providers && !selected && <div className="ap-loading">Escolha um provedor</div>}
+          {error && <div className="agent-error">{error}</div>}
         </div>
       </div>
-      {error && <div className="agent-error">{error}</div>}
       <div className="ap-footer">
-        <button className="ghost" onClick={onAdvanced}>
-          Avançado: comando personalizado
+        <button className="link" onClick={onAdvanced}>
+          <TerminalSquare size={14} /> Comando personalizado
         </button>
       </div>
     </div>

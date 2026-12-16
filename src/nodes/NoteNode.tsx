@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import { NodeResizer, type NodeProps } from '@xyflow/react'
 import { notesApi, useStore, type NoteNode as NoteNodeModel } from '../store'
 import Ports from '../components/Ports'
+import { Check, Copy, RotateCw, StickyNote, X } from '../components/icons'
 
 const AUTOSAVE_MS = 600
 
@@ -200,7 +201,9 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
     <div className={`card note-card ${selected ? 'selected' : ''}`} style={{ ['--accent' as string]: 'var(--gold)' }}>
       <NodeResizer isVisible={selected} minWidth={240} minHeight={160} lineClassName="resize-line" handleClassName="resize-handle" />
       <div className="card-header">
-        <span className="dot" />
+        <span className="card-tool note-tool">
+          <StickyNote size={13} />
+        </span>
         {editing ? (
           <input
             className="title-input nodrag"
@@ -217,7 +220,6 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
             {data.title}
           </span>
         )}
-        <span className="badge">md</span>
         {save === 'conflict' ? (
           <span className="note-status conflict nodrag">
             conflito —{' '}
@@ -233,13 +235,13 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
           {(/^[A-Za-z]:[\\/]/.test(data.file) || data.file.startsWith('\\') ? data.file.split(/[\\/]/) : data.file.split('/')).pop()}
         </code>
         <button className="icon nodrag" title={copied ? 'Caminho copiado' : 'Copiar caminho do .md'} onClick={copyPath}>
-          {copied ? '✓' : '⧉'}
+          {copied ? <Check size={14} /> : <Copy size={14} />}
         </button>
         <button className="icon nodrag" title="Recarregar do disco" onClick={reload}>
-          ↻
+          <RotateCw size={14} />
         </button>
         <button className="icon nodrag danger" title="Fechar (mantém o arquivo)" onClick={close}>
-          ×
+          <X size={14} />
         </button>
       </div>
       <textarea

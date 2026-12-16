@@ -111,4 +111,9 @@ const api = {
 }
 
 contextBridge.exposeInMainWorld('canvas', api)
+
+// a toolbar reserva espaço para os botões nativos da janela (posição muda por sistema)
+window.addEventListener('DOMContentLoaded', () => {
+  document.documentElement.dataset.platform = process.platform
+})
 export type CanvasApi = typeof api

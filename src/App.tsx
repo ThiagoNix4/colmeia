@@ -388,7 +388,13 @@ export default function App() {
   /** Cria (ou reabre) um workspace e passa a trabalhar nele. */
   const createWorkspace = useCallback(
     async (name: string) => {
+      const before = useStore.getState()
+      const isNew = !before.workspaces.includes(name)
+      const prevCwd = before.cwd
       await switchWorkspace(name)
+      // workspace novo herda a pasta atual (não volta para a pasta padrão)
+      const after = useStore.getState()
+      if (isNew && prevCwd && after.workspace === name && after.cwd !== prevCwd) after.set({ cwd: prevCwd })
       await refreshWorkspaces()
     },
     [switchWorkspace, refreshWorkspaces]

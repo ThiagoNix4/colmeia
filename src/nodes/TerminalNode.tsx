@@ -8,6 +8,7 @@ import { subscribe } from '../terminalBus'
 import Ports from '../components/Ports'
 import { installXtermZoomFix } from '../xtermZoomFix'
 import { useMem, fmtMB } from '../memBus'
+import { Crosshair, Moon, ProviderIcon, RotateCw, X } from '../components/icons'
 
 // RAM do card (árvore de processos); componente próprio para só ele re-renderizar a cada medição.
 const CardMem = ({ id }: { id: string }) => {
@@ -269,6 +270,20 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     removeCard(id)
   }
 
+  // fechar um card rodando pede um 2º clique em até 3 s (evita perder a conversa sem querer)
+  const [arming, setArming] = useState(false)
+  const armTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(armTimer.current), [])
+  const askClose = () => {
+    if (data.status !== 'running' && data.status !== 'starting') return close()
+    if (arming) {
+      clearTimeout(armTimer.current)
+      return close()
+    }
+    setArming(true)
+    armTimer.current = setTimeout(() => setArming(false), 3000)
+  }
+
   // Delete/Backspace com o card selecionado (App.tsx dispara o evento)
   const closeRef = useRef(close)
   closeRef.current = close
@@ -293,7 +308,9 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     <div className={`card ${selected ? 'selected' : ''} ${data.status === 'hibernated' ? 'hibernated' : ''}`} style={{ ['--accent' as string]: color }}>
       <NodeResizer isVisible={selected} minWidth={360} minHeight={200} lineClassName="resize-line" handleClassName="resize-handle" />
       <div className="card-header" onDoubleClick={(e) => e.target === e.currentTarget && focusCard()}>
-        <span className="dot" />
+        <span className="card-tool" title={preset?.label ?? data.preset}>
+          <ProviderIcon id={preset?.tool || data.preset} size={18} />
+        </span>
         {editing ? (
           <input
             className="title-input nodrag"
@@ -310,12 +327,12 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
             {data.title}
           </span>
         )}
-        <span className="badge">{preset?.label ?? data.preset}</span>
         <span className="cwd" title={data.cwd}>
           {basename(data.cwd)}
         </span>
         <span className={`status ${data.status}`}>
-          {data.status === 'exited' ? `saiu ${data.exitCode ?? ''}` : data.status === 'starting' ? 'iniciando' : data.status === 'hibernated' ? '💤 hibernado' : 'ativo'}
+          {data.status === 'hibernated' ? <Moon size={11} /> : <i className="status-dot" />}
+          {data.status === 'exited' ? `saiu ${data.exitCode ?? ''}` : data.status === 'starting' ? 'iniciando' : data.status === 'hibernated' ? 'hibernado' : 'ativo'}
         </span>
         {data.status === 'running' && <CardMem id={id} />}
         <span className="spacer" />
@@ -323,21 +340,27 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
           {id}
         </code>
         <button className="icon nodrag" title="Focar (zoom 100%)" onClick={focusCard}>
-          ⌖
+          <Crosshair size={14} />
         </button>
         <button
           className={`icon nodrag ${data.noHibernate ? 'on' : ''}`}
           title={data.noHibernate ? 'Nunca hibernar (ligado)' : 'Permitir hibernar por ociosidade'}
           onClick={() => patchCard(id, { noHibernate: !data.noHibernate })}
         >
-          zZ
+          <Moon size={14} />
         </button>
         <button className="icon nodrag" title="Reiniciar" onClick={restart}>
-          ↻
+          <RotateCw size={14} />
         </button>
-        <button className="icon nodrag danger" title="Fechar" onClick={close}>
-          ×
-        </button>
+        {arming ? (
+          <button className="close-confirm nodrag" title="Clique de novo para encerrar este agente" onClick={askClose}>
+            Fechar?
+          </button>
+        ) : (
+          <button className="icon nodrag danger" title="Fechar" onClick={askClose}>
+            <X size={14} />
+          </button>
+        )}
       </div>
       <div className="term-host nodrag nowheel nopan" ref={hostRef} onMouseDown={() => {
         termRef.current?.focus()

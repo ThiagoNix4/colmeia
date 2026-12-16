@@ -26,7 +26,7 @@ type providerDef struct {
 
 var providerDefs = []providerDef{
 	{"claude", "Claude Code"},
-	{"opencode", "opencode"},
+	{"opencode", "OpenCode"},
 	{"codex", "Codex"},
 }
 

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
 import type { AgentTool, Preset, ProviderModel } from '../../electron/types'
 import AgentPicker from './AgentPicker'
+import { ChevronDown, Pencil, Plus, ProviderIcon, Trash2 } from './icons'
 
 interface Props {
   onNewCard: (presetId: string) => void
@@ -68,6 +69,26 @@ const toolLabel = (tool: AgentTool) => TOOLS.find((t) => t.id === tool)?.label ?
 const defaultName = (tool: AgentTool, model: string) => {
   const m = model.trim()
   return m ? `${toolLabel(tool)} ${m}` : toolLabel(tool)
+}
+
+// Nome amigável do provider (só os três principais; demais caem no label da ferramenta).
+const PROVIDER_NAME: Record<string, string> = { claude: 'Claude', opencode: 'opencode', codex: 'Codex' }
+
+/** Subtítulo amigável (nunca o comando cru, que fica só no tooltip). */
+function subtitle(p: Preset): string {
+  if (p.id === 'shell') return 'Terminal'
+  if (p.id === 'claude-manager') return 'Claude Code · coordena os outros cards'
+  if (p.id === 'claude-reviewer') return 'Claude Code · revisa o trabalho'
+  if (p.hub) {
+    const m = p.model ?? ''
+    if (m.startsWith('opencode/')) return 'OpenCode Zen'
+    if (m.startsWith('opencode-go/')) return 'OpenCode Go'
+    if (p.tool === 'claude' || m.startsWith('claude')) return 'Claude Code'
+    return p.tool ? PROVIDER_NAME[p.tool] ?? toolLabel(p.tool) : 'Hub'
+  }
+  if (p.tool && p.model) return `${PROVIDER_NAME[p.tool] ?? toolLabel(p.tool)} · ${p.model}`
+  if (p.tool) return PROVIDER_NAME[p.tool] ?? toolLabel(p.tool)
+  return 'Terminal'
 }
 
 export default function AgentsMenu({ onNewCard }: Props) {
@@ -219,22 +240,23 @@ export default function AgentsMenu({ onNewCard }: Props) {
     <div key={p.id} className="agent-row" style={{ ['--accent' as string]: p.color }}>
       {confirmId === p.id ? (
         <div className="agent-confirm">
-          <span>Excluir “{p.label}”?</span>
+          <span>Excluir "{p.label}"?</span>
           <button className="danger-btn" onClick={() => remove(p.id)}>Excluir</button>
           <button className="ghost" onClick={() => setConfirmId(null)}>Cancelar</button>
         </div>
       ) : (
         <>
           <button className="agent-main" onClick={() => launch(p.id)} title={p.command || 'shell'}>
-            <span className="dot" />
-            <span className="agent-name">{p.label}</span>
-            {p.hub && <span className="agent-tag">hub</span>}
-            <span className="agent-cmd">{p.command}</span>
+            <ProviderIcon id={p.tool ?? 'shell'} size={22} />
+            <span className="agent-text">
+              <span className="agent-name">{p.label}</span>
+              <span className="agent-sub">{subtitle(p)}</span>
+            </span>
           </button>
           {(editable || p.configurable) && (
             <span className="agent-actions">
-              <button className="icon" title="Editar" onClick={() => edit(p)}>✎</button>
-              {editable && <button className="icon danger" title="Excluir" onClick={() => setConfirmId(p.id)}>🗑</button>}
+              <button className="icon" title="Editar" onClick={() => edit(p)}><Pencil size={14} /></button>
+              {editable && <button className="icon danger" title="Excluir" onClick={() => setConfirmId(p.id)}><Trash2 size={14} /></button>}
             </span>
           )}
         </>
@@ -264,11 +286,13 @@ export default function AgentsMenu({ onNewCard }: Props) {
 
   return (
     <div className="agents" ref={root}>
-      <button className="preset-btn" onClick={() => (open ? close() : setOpen(true))} title="Seus agentes">
-        Agentes ▾
+      <button className="tool-btn primary" onClick={() => (open ? close() : setOpen(true))} title="Seus agentes">
+        <Plus size={16} />
+        <span className="lbl">Agente</span>
+        <ChevronDown size={14} />
       </button>
       {open && (
-        <div className={`agents-pop${picker ? ' ap-pop' : ''}`}>
+        <div className={`pop agents-pop${picker ? ' ap-pop' : ''}`}>
           {picker ? (
             <AgentPicker
               onNewCard={launch}
@@ -308,7 +332,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
                       }}
                     >
                       <option value="">sem modelo</option>
-                      {toolModels.map((m) => <option key={m.id} value={m.id}>{m.id}</option>)}
+                      {toolModels.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
                       {draft.model && !toolModels.some((m) => m.id === draft.model) && (
                         <option value={draft.model}>{draft.model}</option>
                       )}
@@ -353,12 +377,15 @@ export default function AgentsMenu({ onNewCard }: Props) {
             </form>
           ) : (
             <>
-              {builtins.map((p) => row(p, false))}
-              {builtins.length > 0 && <div className="agents-divider" />}
-              {mine.length === 0 ? <div className="agents-empty">Nenhum agente ainda — crie o seu</div> : mine.map((p) => row(p, true))}
+              <div className="agents-head">Agentes</div>
+              <button className="agents-new" onClick={() => { setError(''); setPicker(true) }}>
+                <Plus size={15} /> Novo agente
+              </button>
+              <div className="agent-list">
+                {builtins.map((p) => row(p, false))}
+                {mine.length === 0 ? <div className="agents-empty">Os agentes que você criar aparecem aqui</div> : mine.map((p) => row(p, true))}
+              </div>
               {error && <div className="agent-error">{error}</div>}
-              <div className="agents-divider" />
-              <button className="agents-new" onClick={() => { setError(''); setPicker(true) }}>+ Novo agente</button>
             </>
           )}
         </div>

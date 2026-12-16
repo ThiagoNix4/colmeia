@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useStore } from '../store'
+import { Send } from './icons'
 
 type Target = 'selected' | 'linked' | 'all'
 
@@ -27,7 +28,7 @@ export default function BroadcastBar() {
     if (!text.trim() || !ids.length) return
     const sent = await window.canvas.pty.send(ids, text)
     setFlash(`enviado para ${sent.length} card(s)`)
-    setTimeout(() => setFlash(''), 2000)
+    setTimeout(() => setFlash(''), 3000)
     setText('')
   }
 
@@ -51,8 +52,8 @@ export default function BroadcastBar() {
           }
         }}
       />
-      <button className="primary" disabled={!ids.length || !text.trim()} onClick={send}>
-        Enviar
+      <button className="send-btn" disabled={!ids.length || !text.trim()} onClick={send} title="Enviar (Enter)">
+        <Send size={15} />
       </button>
       {flash && <span className="flash">{flash}</span>}
     </footer>

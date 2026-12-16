@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { UsageProvider, UsageReport, UsageWindow } from '../../electron/types'
+import { Check, ProviderIcon } from './icons'
 
 const LS_KEY = 'colmeia.usage.provider'
 const readPick = () => {
@@ -78,18 +79,17 @@ export default function UsageMeter() {
 
   return (
     <div className="usage" ref={root}>
-      <button className="ghost usage-pill" onClick={() => setOpen((o) => !o)} title="Uso do agente de IA">
-        <span className={`usage-dot ${t}`} />
-        <span>{cur.label}</span>
-        <Bar pct={w?.pct} t={t} />
-        <span className={`usage-pct ${t}`}>{text}</span>
+      <button className="chip usage-chip" onClick={() => setOpen((o) => !o)} title="Uso do agente de IA">
+        <ProviderIcon id={cur.id} size={16} />
+        <span className={`chip-bar ${t}`}><i style={{ width: `${Math.min(100, Math.max(0, w?.pct ?? 0))}%` }} /></span>
+        <span className={`chip-val ${t}`}>{text}</span>
       </button>
       {open && (
         <div className="usage-pop">
           <div className="usage-tabs">
             {providers.map((p) => (
               <button key={p.id} className={p.id === cur.id ? 'active' : ''} onClick={() => choose(p.id)}>
-                {p.id === cur.id ? '✓ ' : ''}{p.label}
+                {p.id === cur.id && <Check size={13} />}{p.label}
               </button>
             ))}
           </div>

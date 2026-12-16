@@ -1,3 +1,4 @@
+import { MemoryStick } from './icons'
 import { useMem, fmtMB } from '../memBus'
 
 // RAM livre do sistema + soma dos cards. Amarelo perto do limite, vermelho abaixo (agentes ociosos hibernam).
@@ -11,11 +12,10 @@ export default function MemMeter() {
     `RAM livre: ${fmtMB(m.availMB)} de ${fmtMB(m.totalMB)}\nCards: ${fmtMB(cards)}` +
     (t === 'bad' ? '\nRAM apertada: agentes parados há 30 s+ hibernam para liberar memória' : '')
   return (
-    <span className="ghost usage-pill mem-pill" title={tip}>
-      <span className={`usage-dot ${t}`} />
-      <span>RAM</span>
-      <span className={`usage-bar ${t}`}><i style={{ width: `${Math.min(100, Math.max(0, usedPct))}%` }} /></span>
-      <span className={`usage-pct ${t}`}>{fmtMB(m.availMB)} livre</span>
+    <span className="chip mem-chip" title={tip}>
+      <MemoryStick size={15} />
+      <span className={`chip-bar ${t}`}><i style={{ width: `${Math.min(100, Math.max(0, usedPct))}%` }} /></span>
+      <span className={`chip-val ${t}`}>{fmtMB(m.availMB)}</span>
     </span>
   )
 }

@@ -55,6 +55,13 @@ function createWindow() {
     title: PRODUCT_NAME,
     icon: path.join(app.getAppPath(), 'assets/icon.png'),
     autoHideMenuBar: true,
+    // barra de título integrada à toolbar (os botões nativos ficam por cima, à direita)
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset' as const }
+      : {
+          titleBarStyle: 'hidden' as const,
+          titleBarOverlay: { color: '#161a22', symbolColor: '#8b93a7', height: 44 }
+        }),
     webPreferences: {
       preload: path.join(__dirname, '../preload/preload.cjs'),
       contextIsolation: true,
