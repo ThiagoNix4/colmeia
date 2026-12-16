@@ -9,6 +9,14 @@ Feito para Linux (testado no Arch, Wayland/GNOME), com versão beta para Windows
 - Go 1.22+ (compila o daemon `colmeiad`)
 - Opcional: `claude` (Claude Code) e `opencode` no PATH
 
+## Novidades da 0.4.0
+- **Visual novo:** barra de cima em uma linha só, integrada à janela, com ícones simples e animações leves.
+- **Escolher agente ficou mais fácil:** provedores à esquerda, busca, modelos em grupos com rolagem e teclado.
+- **Nomes reais dos modelos** (catálogo models.dev, em cache diário), com a etiqueta **Grátis** só onde é grátis.
+- **Cards** com bolinha de estado e confirmação ao fechar; workspace novo continua na pasta atual.
+
+Detalhes em [docs/dev/release-notes-0.4.0.md](docs/dev/release-notes-0.4.0.md).
+
 ## Novidades da 0.3.0
 - **Escolher agente sem digitar:** em **Agentes → + Novo agente** você vê os provedores (Claude Code, opencode, Codex) e os modelos de cada um; um clique abre o card.
 - **Provedores:** botão na barra que mostra o que está instalado e logado, e os modelos de cada provedor.
@@ -32,7 +40,7 @@ Detalhes em [docs/dev/release-notes-0.3.0.md](docs/dev/release-notes-0.3.0.md). 
 ## Download (Releases)
 Baixe na página **Releases** do GitHub. O código é o mesmo para Linux e Windows; só muda o pacote.
 
-Troque `<versão>` pelo número da release (por exemplo `0.3.0`).
+Troque `<versão>` pelo número da release (por exemplo `0.4.0`).
 
 **Linux x64**
 - **AppImage:** `chmod +x Colmeia-<versão>.AppImage && ./Colmeia-<versão>.AppImage`
