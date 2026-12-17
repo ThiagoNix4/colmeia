@@ -59,6 +59,23 @@ export function uniqueTitle(base: string, taken: string[]): string {
   return out
 }
 
+/** Agente esperando o usuário (pergunta, permissão ou plano), inferido pelo daemon. */
+export type Waiting = { tool: string; question?: string; options: string[]; multi?: boolean }
+/** Mensagem enviada pela UI que ainda não apareceu na conversa gravada (ou falhou). */
+export type PendingMsg = { id: string; text: string; at: number; failed?: boolean }
+// logo depois de responder, o daemon ainda vê a pergunta por um instante: ignora o "esperando" até esse horário
+const waitGrace = new Map<string, number>()
+/** Estado único de um agente (sidebar, cabeçalho e campo de texto usam o mesmo). */
+export type AgentStatus = 'alive' | 'working' | 'waiting' | 'hibernated' | 'waking' | 'exited'
+export const STATUS_LABEL: Record<AgentStatus, string> = {
+  alive: 'parado',
+  working: 'trabalhando',
+  waiting: 'esperando você',
+  hibernated: 'dormindo',
+  waking: 'acordando…',
+  exited: 'encerrado'
+}
+
 export type ViewMode = 'canvas' | 'chat'
 const VIEW_KEY = 'colmeia.viewMode'
 const loadViewMode = (): ViewMode => {
@@ -81,6 +98,29 @@ interface State {
   pulses: Record<string, number>
   pulseEdge: (from: string, to: string) => void
   setChatWorking: (id: string, w: boolean) => void
+  chatWaiting: Record<string, Waiting | undefined>
+  setChatWaiting: (id: string, w: Waiting | null) => void
+  /** Processo vivo/hibernado, vindo do daemon (o status do canvas escondido pode estar velho). */
+  chatLive: Record<string, { alive: boolean; hibernated: boolean }>
+  setChatLive: (m: Record<string, { alive: boolean; hibernated: boolean }>) => void
+  /** Mensagens novas do agente desde a última vez que o chat dele esteve aberto. */
+  chatUnread: Record<string, number>
+  addUnread: (id: string, n: number) => void
+  clearUnread: (id: string) => void
+  /** Bolhas pendentes/"Não enviada" por agente (sobrevivem à troca de agente no chat). */
+  chatPending: Record<string, PendingMsg[]>
+  setPendingMsgs: (id: string, list: PendingMsg[]) => void
+  /** Respondeu à pergunta: some o aviso já e ignora "esperando" por `ms`. */
+  holdWaiting: (id: string, ms: number) => void
+  chatDrafts: Record<string, string>
+  setDraft: (id: string, text: string) => void
+  /** Mensagem enviada a um agente dormindo; vale até ele acordar. */
+  chatWaking: Record<string, boolean>
+  setWaking: (id: string, on: boolean) => void
+  /** Troca de workspace: esquece o estado de chat de quem não está mais aqui. */
+  pruneChat: (keep: Set<string>) => void
+  /** Pedido de excluir agente aguardando confirmação (diálogo do app). */
+  deleteAsk: { id: string; title: string } | null
   ready: boolean
   workspace: string
   workspaces: string[]
@@ -163,6 +203,64 @@ export const useStore = create<State>((set, get) => ({
   },
   setChatWorking: (id, w) => {
     if (!!get().chatWorking[id] !== w) set({ chatWorking: { ...get().chatWorking, [id]: w } })
+  },
+  deleteAsk: null,
+  chatWaiting: {},
+  setChatWaiting: (id, w) => {
+    const cur = get().chatWaiting[id]
+    if (w && (waitGrace.get(id) ?? 0) > Date.now()) w = null
+    if (!w) {
+      if (cur) set({ chatWaiting: { ...get().chatWaiting, [id]: undefined } })
+      return
+    }
+    if (cur && cur.tool === w.tool && cur.question === w.question && !cur.multi === !w.multi && cur.options.join('\u0001') === w.options.join('\u0001')) return
+    set({ chatWaiting: { ...get().chatWaiting, [id]: w } })
+  },
+  chatLive: {},
+  setChatLive: (m) => {
+    const cur = get().chatLive
+    const ks = Object.keys(m)
+    if (ks.length === Object.keys(cur).length && ks.every((k) => cur[k] && cur[k].alive === m[k].alive && cur[k].hibernated === m[k].hibernated)) return
+    set({ chatLive: m })
+  },
+  chatUnread: {},
+  addUnread: (id, n) => set({ chatUnread: { ...get().chatUnread, [id]: (get().chatUnread[id] ?? 0) + n } }),
+  clearUnread: (id) => {
+    if (get().chatUnread[id]) set({ chatUnread: { ...get().chatUnread, [id]: 0 } })
+  },
+  chatPending: {},
+  setPendingMsgs: (id, list) => {
+    const cur = get().chatPending
+    if (!list.length) {
+      if (cur[id]) set({ chatPending: Object.fromEntries(Object.entries(cur).filter(([k]) => k !== id)) })
+      return
+    }
+    set({ chatPending: { ...cur, [id]: list } })
+  },
+  holdWaiting: (id, ms) => {
+    waitGrace.set(id, Date.now() + ms)
+    get().setChatWaiting(id, null)
+  },
+  chatDrafts: {},
+  setDraft: (id, text) => set({ chatDrafts: { ...get().chatDrafts, [id]: text } }),
+  chatWaking: {},
+  setWaking: (id, on) => {
+    if (!!get().chatWaking[id] !== on) set({ chatWaking: { ...get().chatWaking, [id]: on } })
+  },
+  pruneChat: (keep) => {
+    for (const k of [...waitGrace.keys()]) if (!keep.has(k)) waitGrace.delete(k)
+    const f = <T,>(r: Record<string, T>) => Object.fromEntries(Object.entries(r).filter(([k]) => keep.has(k))) as Record<string, T>
+    const s = get()
+    set({
+      chatCard: s.chatCard && keep.has(s.chatCard) ? s.chatCard : null,
+      chatWorking: f(s.chatWorking),
+      chatWaiting: f(s.chatWaiting),
+      chatLive: f(s.chatLive),
+      chatUnread: f(s.chatUnread),
+      chatDrafts: f(s.chatDrafts),
+      chatPending: f(s.chatPending),
+      chatWaking: f(s.chatWaking)
+    })
   },
   ready: false,
   workspace: 'default',
@@ -308,6 +406,24 @@ export const useStore = create<State>((set, get) => ({
   },
   set: (s) => set(s)
 }))
+
+type Snap = ReturnType<typeof useStore.getState>
+
+/** Estado do agente: fonte única (daemon > canvas), usada por sidebar, cabeçalho e campo de texto. */
+export function agentStatusOf(s: Snap, id: string): AgentStatus {
+  const n = s.nodes.find((x) => x.id === id)
+  if (!n || n.type !== 'terminal') return 'exited'
+  const lv = s.chatLive[id]
+  const hib = lv ? lv.hibernated : n.data.status === 'hibernated'
+  const gone = lv ? !lv.alive && !lv.hibernated : n.data.status === 'exited'
+  if (gone) return 'exited'
+  if (hib) return s.chatWaking[id] ? 'waking' : 'hibernated'
+  if (s.chatWaiting[id]) return 'waiting'
+  if (s.chatWorking[id]) return 'working'
+  return 'alive'
+}
+
+export const useAgentStatus = (id: string): AgentStatus => useStore((s) => agentStatusOf(s, id))
 
 export function toWorkspace(s: State, viewport?: Workspace['viewport']): Workspace {
   return {

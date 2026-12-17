@@ -16,7 +16,8 @@ export function cardKind(preset: Preset | undefined, presetId: string): CardKind
 export const CLAUDE_MODELS: { id: string; name: string }[] = [
   { id: 'opus', name: 'Claude Opus' },
   { id: 'sonnet', name: 'Claude Sonnet' },
-  { id: 'haiku', name: 'Claude Haiku' }
+  { id: 'haiku', name: 'Claude Haiku' },
+  { id: 'default', name: 'Padrão' }
 ]
 
 export const KIND_LABEL: Record<CardKind, string> = {
@@ -41,4 +42,49 @@ export function defaultChatCard(cards: CardNode[], presets: Preset[]): CardNode 
     cards.find((c) => cardKind(presets.find((p) => p.id === c.data.preset), c.data.preset) === 'claude') ??
     cards[0]
   )
+}
+
+/** Nome da pasta do caminho (Windows ou Unix). */
+export const baseName = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
+
+/** Nome amigável do modelo reportado pelo Claude (claude-opus-5-5 → Claude Opus). */
+export function modelName(model: string): string {
+  const m = CLAUDE_MODELS.find((x) => x.id !== 'default' && model.toLowerCase().includes(x.id))
+  return m ? m.name : model
+}
+
+/** Fichas de ferramenta em português. O nome original continua no detalhe aberto. */
+export function toolLabel(name: string): string {
+  switch (name) {
+    case 'Bash':
+    case 'PowerShell':
+    case 'BashOutput':
+      return 'Rodando comando'
+    case 'Read':
+    case 'NotebookRead':
+      return 'Lendo arquivo'
+    case 'Edit':
+    case 'MultiEdit':
+    case 'Write':
+    case 'NotebookEdit':
+      return 'Editando arquivo'
+    case 'Grep':
+    case 'Glob':
+    case 'LS':
+      return 'Procurando'
+    case 'WebFetch':
+    case 'WebSearch':
+      return 'Pesquisando na web'
+    case 'Task':
+    case 'Agent':
+      return 'Delegando a um ajudante'
+    case 'TodoWrite':
+      return 'Atualizando lista de tarefas'
+    case 'AskUserQuestion':
+      return 'Fazendo uma pergunta'
+    case 'ExitPlanMode':
+      return 'Apresentando o plano'
+    default:
+      return name
+  }
 }

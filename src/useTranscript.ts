@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { TranscriptEntry } from '../electron/types'
-import { useStore } from './store'
+import { useStore, type PendingMsg } from './store'
 
 const POLL_MS = 1500
 const MAX_ENTRIES = 600
 const PENDING_MS = 60_000
+const PENDING_WORKING_MS = 20_000
 
 export interface ChatEntry extends TranscriptEntry {
   /** Enviada agora pela UI e ainda não apareceu na conversa gravada. */
   pending?: boolean
+  /** O envio falhou (daemon não aceitou). */
+  failed?: boolean
+  /** Marca "Conversa nova" (depois de /clear): o que vem antes é da conversa anterior. */
+  divider?: boolean
 }
+type Pend = ChatEntry & { at: number }
 
 const userText = (e: TranscriptEntry) => {
   const b = e.blocks.find((x) => x.kind === 'text')
@@ -17,7 +23,7 @@ const userText = (e: TranscriptEntry) => {
 }
 
 /** Junta as linhas da mesma mensagem do assistente (o Claude grava um bloco por linha). */
-function merge(prev: TranscriptEntry[], add: TranscriptEntry[]): TranscriptEntry[] {
+function join(prev: ChatEntry[], add: ChatEntry[]): ChatEntry[] {
   const out = prev.slice()
   for (const e of add) {
     const last = out[out.length - 1]
@@ -25,62 +31,138 @@ function merge(prev: TranscriptEntry[], add: TranscriptEntry[]): TranscriptEntry
       out[out.length - 1] = { ...last, blocks: [...last.blocks, ...e.blocks] }
     } else out.push(e)
   }
-  return out.length > MAX_ENTRIES ? out.slice(out.length - MAX_ENTRIES) : out
+  return out
+}
+const cap = (l: ChatEntry[]) => (l.length > MAX_ENTRIES ? l.slice(l.length - MAX_ENTRIES) : l)
+
+const toPend = (m: PendingMsg): Pend => ({ id: m.id, role: 'user', pending: !m.failed, failed: m.failed, at: m.at, blocks: [{ kind: 'text', text: m.text }] })
+const fromPend = (p: Pend): PendingMsg => {
+  const b = p.blocks[0]
+  return { id: p.id, text: b && b.kind === 'text' ? b.text : '', at: p.at, failed: p.failed }
+}
+
+/** Tira o embrulho do IPC e diz se o agente simplesmente não existe mais. */
+function readError(e: unknown): { gone: boolean; text: string } {
+  const raw = e instanceof Error ? e.message : String(e)
+  const msg = raw.replace(/^.*?Error invoking remote method '[^']*':\s*(Error:\s*)?/, '')
+  if (/card encerrado|n[ãa]o encontrado/i.test(msg)) return { gone: true, text: '' }
+  return { gone: false, text: 'Não consegui ler a conversa agora. Vou tentar de novo sozinho.' }
 }
 
 /** Lê a conversa de um card Claude (incremental por offset) enquanto `active`. */
 export function useTranscript(id: string | null, active: boolean) {
-  const [real, setReal] = useState<TranscriptEntry[]>([])
-  const [pending, setPending] = useState<(ChatEntry & { at: number })[]>([])
+  const [real, setReal] = useState<ChatEntry[]>([])
+  const [pending, setPending] = useState<Pend[]>(() => (id ? (useStore.getState().chatPending[id] ?? []).map(toPend) : []))
   const [found, setFound] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
+  const [gone, setGone] = useState(false)
   const [model, setModel] = useState('')
-  const pendRef = useRef<(ChatEntry & { at: number })[]>([])
+  const [hasOlder, setHasOlder] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const pendRef = useRef<Pend[]>(id ? (useStore.getState().chatPending[id] ?? []).map(toPend) : [])
+  const realRef = useRef<ChatEntry[]>([])
+  const idRef = useRef(id)
+  idRef.current = id
   const state = useRef({ offset: 0, session: '' })
+  const older = useRef({ offset: 0, loaded: false })
 
   useEffect(() => {
+    realRef.current = []
     setReal([])
-    setPending([])
-    pendRef.current = []
+    // bolhas pendentes/"Não enviada" ficam no store: voltam ao reabrir este agente
+    const saved = id ? (useStore.getState().chatPending[id] ?? []).map(toPend) : []
+    pendRef.current = saved
+    setPending(saved)
     setModel('')
     setFound(false)
     setLoaded(false)
     setWorking(false)
     setError('')
+    setGone(false)
+    setHasOlder(false)
+    setLoadingOlder(false)
     state.current = { offset: 0, session: '' }
+    older.current = { offset: 0, loaded: false }
     if (!id || !active) return
     let dead = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    const setRealNow = (fn: (p: ChatEntry[]) => ChatEntry[]) => {
+      realRef.current = fn(realRef.current)
+      setReal(realRef.current)
+    }
+    /** Corta o excesso do começo; o que sobrou continua paginável a partir da 1ª entrada mantida. */
+    const capKeep = (l: ChatEntry[]) => {
+      const out = cap(l)
+      if (out !== l) {
+        const off = out[0]?.off ?? 0
+        if (off > 0) {
+          older.current = { offset: off, loaded: false }
+          setHasOlder(true)
+        }
+      }
+      return out
+    }
     const tick = async () => {
       try {
         const s = state.current
         const r = await window.canvas.transcript.get(id, s.offset, s.session)
         if (dead) return
+        const st = useStore.getState()
         setError('')
+        setGone(false)
         setFound(r.found)
         setLoaded(true)
         if (r.model) setModel(r.model)
-        useStore.getState().setChatWorking(id, r.working)
+        st.setChatWaiting(id, r.waiting ? { tool: r.waitingTool ?? '', question: r.question, options: r.options ?? [], multi: r.waitingMulti } : null)
         if (r.found) {
+          const prevSession = s.session
           state.current = { offset: r.offset, session: r.session }
-          if (r.reset) setReal(merge([], r.entries))
-          else if (r.entries.length) setReal((p) => merge(p, r.entries))
-          const users = r.entries.filter((e) => e.role === 'user').map(userText)
+          if (r.reset) {
+            const fresh = !!prevSession && prevSession !== r.session
+            // /clear: a conversa anterior fica em cima, separada por "Conversa nova"
+            const base = !fresh && r.truncated ? r.olderOffset ?? 0 : 0
+            older.current = { offset: base, loaded: false }
+            setHasOlder(base > 0)
+            setRealNow((p) =>
+              fresh && p.length
+                ? [...p, { id: `div-${r.session}`, role: 'user' as const, blocks: [], divider: true }, ...join([], r.entries)]
+                : capKeep(join([], r.entries))
+            )
+          } else {
+            if (!prevSession) {
+              older.current = { offset: r.truncated ? r.olderOffset ?? 0 : 0, loaded: false }
+              setHasOlder(older.current.offset > 0)
+            }
+            if (r.entries.length) setRealNow((p) => (older.current.loaded ? join(p, r.entries) : capKeep(join(p, r.entries))))
+          }
+          // cada mensagem confirmada tira só UMA bolha pendente igual (dois "ok" seguidos não somem juntos)
           const now = Date.now()
-          if (users.length || r.reset) {
-            pendRef.current = pendRef.current.filter((x) => now - x.at < PENDING_MS && !users.includes(userText(x)))
-            setPending(pendRef.current)
+          let pend = pendRef.current.filter((x) => x.failed || now - x.at < PENDING_MS)
+          for (const e of r.entries) {
+            if (e.role !== 'user') continue
+            const t = userText(e)
+            if (!t) continue
+            const i = pend.findIndex((x) => !x.failed && userText(x) === t)
+            if (i >= 0) pend = [...pend.slice(0, i), ...pend.slice(i + 1)]
+          }
+          if (pend.length !== pendRef.current.length) {
+            pendRef.current = pend
+            setPending(pend)
+            st.setPendingMsgs(id, pend.map(fromPend))
           }
         }
         // a mensagem enviada ainda não apareceu na conversa gravada: segue "trabalhando" (no máx. 20 s)
-        const waiting = pendRef.current.some((x) => Date.now() - x.at < 20_000)
+        const waiting = pendRef.current.some((x) => !x.failed && Date.now() - x.at < PENDING_WORKING_MS)
         setWorking(r.working || waiting)
+        st.setChatWorking(id, r.working || waiting)
       } catch (e) {
         if (!dead) {
+          const er = readError(e)
           setLoaded(true)
-          setError(e instanceof Error ? e.message.replace(/^.*?Error invoking remote method '[^']*':\s*(Error:\s*)?/, '') : String(e))
+          setGone(er.gone)
+          setError(er.text)
         }
       }
       if (!dead) timer = setTimeout(tick, POLL_MS)
@@ -92,13 +174,72 @@ export function useTranscript(id: string | null, active: boolean) {
     }
   }, [id, active])
 
-  /** Mostra a mensagem enviada já, antes de o Claude gravá-la. */
-  const addPending = useCallback((text: string) => {
-    setWorking(true)
-    pendRef.current = [...pendRef.current, { id: `local-${Date.now()}`, role: 'user', pending: true, at: Date.now(), blocks: [{ kind: 'text', text }] }]
-    setPending(pendRef.current)
-  }, [])
+  /** Carrega mensagens anteriores (quando o daemon avisou `truncated`). */
+  const loadOlder = useCallback(async () => {
+    if (!id || loadingOlder || older.current.offset <= 0) return
+    setLoadingOlder(true)
+    const sess = state.current.session
+    const from = older.current
+    try {
+      const r = await window.canvas.transcript.get(id, state.current.offset, sess, true, from.offset)
+      // /clear (ou troca de agente) durante a carga: o resultado é de outra conversa
+      if (r.older && state.current.session === sess && older.current === from) {
+        realRef.current = join(r.entries, realRef.current)
+        setReal(realRef.current)
+        older.current = { offset: r.truncated ? r.olderOffset ?? 0 : 0, loaded: true }
+        setHasOlder(older.current.offset > 0)
+      }
+    } catch {
+      /* tenta de novo no próximo clique */
+    }
+    setLoadingOlder(false)
+  }, [id, loadingOlder])
+
+  /** Mostra a mensagem enviada já, antes de o Claude gravá-la. Devolve o id da bolha. */
+  const addPending = useCallback(
+    (text: string) => {
+      const pid = `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      setWorking(true)
+      if (id) useStore.getState().setChatWorking(id, true)
+      pendRef.current = [...pendRef.current, { id: pid, role: 'user', pending: true, at: Date.now(), blocks: [{ kind: 'text', text }] }]
+      setPending(pendRef.current)
+      if (id) useStore.getState().setPendingMsgs(id, pendRef.current.map(fromPend))
+      return pid
+    },
+    [id]
+  )
+  const patchPending = useCallback(
+    (pid: string, p: Partial<Pend>) => {
+      if (id && idRef.current !== id) {
+        // o envio terminou depois de trocar de agente: atualiza só a lista guardada daquele agente
+        const st = useStore.getState()
+        st.setPendingMsgs(id, (st.chatPending[id] ?? []).map((m) => (m.id === pid ? { ...m, failed: !!p.failed } : m)))
+        return
+      }
+      pendRef.current = pendRef.current.map((x) => (x.id === pid ? { ...x, ...p } : x))
+      setPending(pendRef.current)
+      if (id) useStore.getState().setPendingMsgs(id, pendRef.current.map(fromPend))
+    },
+    [id]
+  )
+  /** O envio falhou: a bolha vira "Não enviada". */
+  const markFailed = useCallback(
+    (pid: string) => {
+      patchPending(pid, { failed: true, pending: false })
+      if (idRef.current === id) setWorking(false)
+      if (id) useStore.getState().setChatWorking(id, false)
+    },
+    [id, patchPending]
+  )
+  const retryPending = useCallback(
+    (pid: string) => {
+      patchPending(pid, { failed: false, pending: true, at: Date.now() })
+      setWorking(true)
+      if (id) useStore.getState().setChatWorking(id, true)
+    },
+    [id, patchPending]
+  )
 
   const entries: ChatEntry[] = useMemo(() => [...real, ...pending], [real, pending])
-  return { entries, found, loaded, working, error, model, addPending }
+  return { entries, found, loaded, working, error, gone, model, addPending, markFailed, retryPending, hasOlder, loadingOlder, loadOlder }
 }

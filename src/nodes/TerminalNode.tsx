@@ -9,6 +9,7 @@ import Ports from '../components/Ports'
 import { installXtermZoomFix } from '../xtermZoomFix'
 import { useMem, fmtMB } from '../memBus'
 import { registerCard } from '../cardActions'
+import RenameInput from '../components/RenameInput'
 import { Crosshair, Moon, ProviderIcon, RotateCw, X } from '../components/icons'
 
 // RAM do card (árvore de processos); componente próprio para só ele re-renderizar a cada medição.
@@ -361,16 +362,7 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
           <ProviderIcon id={preset?.tool || data.preset} size={18} />
         </span>
         {editing ? (
-          <input
-            className="title-input nodrag"
-            autoFocus
-            defaultValue={data.title}
-            onBlur={(e) => commitTitle(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') commitTitle(e.currentTarget.value)
-              if (e.key === 'Escape') setEditing(false)
-            }}
-          />
+          <RenameInput className="title-input nodrag" value={data.title} onDone={(v) => (v === null ? setEditing(false) : commitTitle(v))} />
         ) : (
           <span className="title" title="Duplo clique para renomear" onDoubleClick={() => setEditing(true)}>
             {data.title}

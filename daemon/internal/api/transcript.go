@@ -22,6 +22,7 @@ const (
 	transcriptFirstMax  = 300     // entradas na primeira carga
 	transcriptReadMax   = 8 << 20 // primeira carga: lê no máximo o final de 8 MB
 	transcriptTailBytes = 256 << 10
+	transcriptOlderBytes = 2 << 20 // página de mensagens anteriores
 )
 
 type tBlock struct {
@@ -39,6 +40,7 @@ type tEntry struct {
 	MsgID  string   `json:"msgId,omitempty"` // mesma mensagem do assistente gravada em várias linhas
 	Role   string   `json:"role"`            // user | assistant
 	Ts     string   `json:"ts,omitempty"`
+	Off    int64    `json:"off,omitempty"` // byte do arquivo onde a entrada começa (para paginar mensagens antigas)
 	Blocks []tBlock `json:"blocks"`
 }
 
@@ -174,20 +176,28 @@ func parseTranscriptLine(line []byte) (tEntry, bool) {
 	return e, true
 }
 
+// parseTranscriptAt é parseTranscript que também devolve o byte (relativo a data) onde começa cada entrada.
+func parseTranscriptAt(data []byte) (entries []tEntry, starts []int64, used int) {
+	end := bytes.LastIndexByte(data, '\n') + 1
+	pos := 0
+	for pos < end {
+		i := bytes.IndexByte(data[pos:end], '\n')
+		ln := bytes.TrimSpace(data[pos : pos+i])
+		if len(ln) > 0 {
+			if e, ok := parseTranscriptLine(ln); ok {
+				entries = append(entries, e)
+				starts = append(starts, int64(pos))
+			}
+		}
+		pos += i + 1
+	}
+	return entries, starts, end
+}
+
 // parseTranscript consome só linhas completas (terminadas em \n); devolve as entradas e quantos bytes consumiu.
 func parseTranscript(data []byte) ([]tEntry, int) {
-	end := bytes.LastIndexByte(data, '\n') + 1
-	var out []tEntry
-	for _, ln := range bytes.Split(data[:end], []byte{'\n'}) {
-		ln = bytes.TrimSpace(ln)
-		if len(ln) == 0 {
-			continue
-		}
-		if e, ok := parseTranscriptLine(ln); ok {
-			out = append(out, e)
-		}
-	}
-	return out, end
+	e, _, used := parseTranscriptAt(data)
+	return e, used
 }
 
 // claudeSessionFile acha <config>/projects/<pasta>/<uuid>.jsonl (pasta do cwd; senão qualquer pasta).
@@ -291,11 +301,11 @@ func tailState(buf []byte) (state, model string) {
 	return state, model
 }
 
-// transcriptTail lê o final do arquivo e resume o estado: working e o modelo atual.
-func transcriptTail(path string, size int64, mtime, now time.Time) (working bool, model string) {
+// readTail lê o final do arquivo (a 1ª linha parcial é descartada).
+func readTail(path string, size int64) []byte {
 	f, err := os.Open(path)
 	if err != nil {
-		return false, ""
+		return nil
 	}
 	defer f.Close()
 	start := size - transcriptTailBytes
@@ -310,6 +320,11 @@ func transcriptTail(path string, size int64, mtime, now time.Time) (working bool
 			buf = buf[i+1:]
 		}
 	}
+	return buf
+}
+
+// workingFrom resume o estado do final da conversa: working e o modelo atual.
+func workingFrom(buf []byte, mtime, now time.Time) (working bool, model string) {
 	state, model := tailState(buf)
 	age := now.Sub(mtime)
 	switch state {
@@ -319,6 +334,237 @@ func transcriptTail(path string, size int64, mtime, now time.Time) (working bool
 		return age < 5*time.Minute, model
 	}
 	return age < 3*time.Second, model // sem marcador de fim: só o relógio
+}
+
+// pendingTool: ferramenta chamada pelo assistente e ainda sem resultado no fim da conversa.
+type pendingTool struct {
+	ID    string
+	Name  string
+	Input json.RawMessage
+}
+
+// lastPendingTool devolve a última tool_use sem tool_result depois dela (nil = nenhuma). Mensagem do
+// usuário (texto) depois da chamada a cancela (interrompida).
+func lastPendingTool(buf []byte) *pendingTool {
+	end := bytes.LastIndexByte(buf, '\n') + 1
+	var pend []*pendingTool
+	for _, ln := range bytes.Split(buf[:end], []byte{'\n'}) {
+		ln = bytes.TrimSpace(ln)
+		if len(ln) == 0 {
+			continue
+		}
+		var r struct {
+			Type        string `json:"type"`
+			IsSidechain bool   `json:"isSidechain"`
+			Message     struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(ln, &r) != nil || r.IsSidechain {
+			continue
+		}
+		var parts []tPart
+		_ = json.Unmarshal(r.Message.Content, &parts)
+		switch r.Type {
+		case "assistant":
+			for _, p := range parts {
+				if p.Type == "tool_use" {
+					pend = append(pend, &pendingTool{ID: p.ID, Name: p.Name, Input: p.Input})
+				}
+			}
+		case "user":
+			sawText := false
+			for _, p := range parts {
+				switch p.Type {
+				case "tool_result":
+					for i, x := range pend {
+						if x.ID == p.ToolUseID {
+							pend = append(pend[:i], pend[i+1:]...)
+							break
+						}
+					}
+				case "text":
+					if t := strings.TrimSpace(p.Text); t != "" && !isNoiseText(t) {
+						sawText = true
+					}
+				}
+			}
+			var str string
+			if json.Unmarshal(r.Message.Content, &str) == nil && strings.TrimSpace(str) != "" && !isNoiseText(str) {
+				sawText = true
+			}
+			if sawText {
+				pend = nil
+			}
+		}
+	}
+	if len(pend) == 0 {
+		return nil
+	}
+	return pend[len(pend)-1]
+}
+
+// askQuestion extrai a pergunta e os rótulos das opções de um AskUserQuestion (questions[0]).
+// multi: várias perguntas ou multiSelect (não dá para responder com um dígito só).
+func askQuestion(input json.RawMessage) (string, []string, bool) {
+	var in struct {
+		Questions []struct {
+			Question    string `json:"question"`
+			MultiSelect bool   `json:"multiSelect"`
+			Options     []struct {
+				Label string `json:"label"`
+			} `json:"options"`
+		} `json:"questions"`
+	}
+	if json.Unmarshal(input, &in) != nil || len(in.Questions) == 0 {
+		return "", nil, false
+	}
+	q := in.Questions[0]
+	var opts []string
+	for _, o := range q.Options {
+		if o.Label != "" {
+			opts = append(opts, o.Label)
+		}
+	}
+	return q.Question, opts, len(in.Questions) > 1 || q.MultiSelect
+}
+
+var promptOptRe = regexp.MustCompile(`^[❯>]?\s*(\d+)\.\s+(.*)$`)
+
+func cleanRow(l string) string { return strings.Trim(strings.TrimSpace(l), "│┃ \t") }
+
+// screenPrompt: pedido de permissão/menu do Claude Code aberto na tela ("Do you want to…" + "❯ 1. Yes"…).
+// ok=false se a tela não mostra nada esperando resposta.
+func screenPrompt(screen string) (question string, opts []string, ok bool) {
+	var tail []string
+	for _, l := range tailLines(screen, 16) {
+		if c := cleanRow(l); c != "" {
+			tail = append(tail, c)
+		}
+	}
+	qi := -1
+	for i := len(tail) - 1; i >= 0; i-- {
+		if strings.Contains(tail[i], "Do you want to") || strings.Contains(tail[i], "Would you like to") {
+			qi = i
+			break
+		}
+	}
+	from := qi + 1
+	if qi < 0 {
+		if openMenu(screen) == "" {
+			return "", nil, false
+		}
+		from = 0
+	} else {
+		question = tail[qi]
+	}
+	cursor := false
+	for _, l := range tail[from:] {
+		if m := promptOptRe.FindStringSubmatch(l); m != nil {
+			opts = append(opts, strings.TrimSpace(m[2]))
+			if strings.HasPrefix(l, "❯") {
+				cursor = true
+			}
+		}
+	}
+	if len(opts) < 2 {
+		return "", nil, false
+	}
+	// uma resposta do próprio agente pode citar "Would you like to…? 1. A 2. B": só vale com o cursor ❯
+	// numa opção ou com o rodapé "Esc to cancel" nas últimas linhas
+	footer := false
+	for i := len(tail) - 1; i >= 0 && i >= len(tail)-3; i-- {
+		if strings.Contains(tail[i], "Esc to cancel") {
+			footer = true
+		}
+	}
+	if !cursor && !footer {
+		return "", nil, false
+	}
+	return question, opts, true
+}
+
+type waitInfo struct {
+	Waiting  bool
+	Tool     string
+	Question string
+	Options  []string
+	Multi    bool // AskUserQuestion com várias partes (multiSelect ou mais de uma pergunta)
+}
+
+const waitPendingAfter = 8 * time.Second
+
+// detectWaiting decide se o agente espera o usuário. Sinais: tela com pedido de permissão (o mais forte);
+// AskUserQuestion/ExitPlanMode pendentes; qualquer ferramenta pendente há mais de 8 s sem mudança no
+// arquivo, quando não dá para ler a tela (com a tela legível e sem pedido, uma ferramenta lenta não conta).
+func detectWaiting(p *pendingTool, age time.Duration, screen string, screenOK bool) waitInfo {
+	var w waitInfo
+	if p != nil {
+		w.Tool = p.Name
+	}
+	if screenOK {
+		if q, opts, ok := screenPrompt(screen); ok {
+			w.Waiting, w.Question, w.Options = true, q, opts
+			if p != nil && p.Name == "AskUserQuestion" {
+				if aq, ao, multi := askQuestion(p.Input); aq != "" {
+					w.Question = aq
+					w.Multi = multi
+					if len(ao) > 0 {
+						w.Options = ao
+					}
+				}
+			}
+			if w.Tool == "" {
+				w.Tool = "permission"
+			}
+			return w
+		}
+	}
+	if p == nil {
+		return waitInfo{}
+	}
+	switch {
+	case p.Name == "AskUserQuestion":
+		w.Waiting = true
+		w.Question, w.Options, w.Multi = askQuestion(p.Input)
+	case p.Name == "ExitPlanMode":
+		w.Waiting = true
+	case !screenOK && age > waitPendingAfter:
+		w.Waiting = true
+	}
+	if !w.Waiting {
+		return waitInfo{}
+	}
+	return w
+}
+
+// transcriptWindow lê entradas de [from, to) do arquivo. Se passarem de max, fica com as últimas e
+// olderOffset aponta o início da 1ª mantida (0 = não há mais nada antes). aligned: from já é início de linha.
+func transcriptWindow(r io.ReaderAt, from, to int64, maxEntries int, aligned bool) (entries []tEntry, used int64, olderOffset int64, err error) {
+	data, err := io.ReadAll(io.NewSectionReader(r, from, to-from))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	base := from
+	if from > 0 && !aligned { // pode começar no meio de uma linha: descarta até o primeiro \n
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			data = data[i+1:]
+			base += int64(i + 1)
+		} else {
+			data = nil
+		}
+	}
+	es, starts, u := parseTranscriptAt(data)
+	olderOffset = base
+	for i := range es {
+		es[i].Off = base + starts[i]
+	}
+	if len(es) > maxEntries {
+		cut := len(es) - maxEntries
+		olderOffset = base + starts[cut]
+		es = es[cut:]
+	}
+	return es, base + int64(u), olderOffset, nil
 }
 
 func (s *Server) transcriptCmd(from string, a Args) (any, error) {
@@ -334,7 +580,7 @@ func (s *Server) transcriptCmd(from string, a Args) (any, error) {
 		return nil, errors.New("card encerrado")
 	}
 	uuid := cardClaudeSession(id)
-	res := Args{"id": id, "session": uuid, "entries": []tEntry{}, "offset": int64(0), "found": false, "working": false}
+	res := Args{"id": id, "session": uuid, "entries": []tEntry{}, "offset": int64(0), "found": false, "working": false, "waiting": false}
 	path := claudeSessionFile(uuid, info.Cwd)
 	if path == "" {
 		return res, nil
@@ -345,9 +591,60 @@ func (s *Server) transcriptCmd(from string, a Args) (any, error) {
 	}
 	res["found"] = true
 	res["mtime"] = st.ModTime().UnixMilli()
-	working, model := transcriptTail(path, st.Size(), st.ModTime(), time.Now())
-	res["working"] = working && info.Alive && !info.Hibernated
+	res["size"] = st.Size()
+	now := time.Now()
+	tail := readTail(path, st.Size())
+	working, model := workingFrom(tail, st.ModTime(), now)
+	live := info.Alive && !info.Hibernated
+	res["working"] = working && live
 	res["model"] = model
+	if live {
+		if p := lastPendingTool(tail); p != nil || working {
+			screen, serr := s.cfg.Term.ReadScreen(id)
+			w := detectWaiting(p, now.Sub(st.ModTime()), screen, serr == nil)
+			if w.Waiting {
+				res["waiting"] = true
+				res["waitingTool"] = w.Tool
+				if w.Question != "" {
+					res["question"] = w.Question
+				}
+				if len(w.Options) > 0 {
+					res["options"] = w.Options
+				}
+				if w.Multi {
+					res["waitingMulti"] = true
+				}
+			}
+		}
+	}
+	// páginas antigas: before = byte onde a página termina (olderOffset devolvido antes)
+	if before := int64(numArg(a, "before", 0)); before > 0 {
+		if before > st.Size() {
+			before = st.Size()
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return res, nil
+		}
+		defer f.Close()
+		start := before - transcriptOlderBytes
+		if start < 0 {
+			start = 0
+		}
+		es, _, older, err := transcriptWindow(f, start, before, transcriptFirstMax, false)
+		if err != nil {
+			return res, nil
+		}
+		if es == nil {
+			es = []tEntry{}
+		}
+		res["entries"] = es
+		res["older"] = true
+		res["offset"] = int64(numArg(a, "since", 0))
+		res["olderOffset"] = older
+		res["truncated"] = older > 0
+		return res, nil
+	}
 	since := int64(numArg(a, "since", 0))
 	if prev, _ := a["session"].(string); prev != "" && prev != uuid {
 		res["reset"] = true
@@ -369,31 +666,25 @@ func (s *Server) transcriptCmd(from string, a Args) (any, error) {
 	}
 	defer f.Close()
 	start := since
-	skipFirst := false
 	if since == 0 && st.Size() > transcriptReadMax {
 		start = st.Size() - transcriptReadMax
-		skipFirst = true
 	}
-	data, err := io.ReadAll(io.NewSectionReader(f, start, st.Size()-start))
+	max := int(^uint(0) >> 1)
+	if since == 0 {
+		max = transcriptFirstMax
+	}
+	entries, used, older, err := transcriptWindow(f, start, st.Size(), max, start == since)
 	if err != nil {
 		return res, nil
 	}
-	base := start
-	if skipFirst { // começa no meio de uma linha: descarta até o primeiro \n
-		if i := bytes.IndexByte(data, '\n'); i >= 0 {
-			data = data[i+1:]
-			base += int64(i + 1)
-		}
-	}
-	entries, used := parseTranscript(data)
-	if since == 0 && len(entries) > transcriptFirstMax {
-		entries = entries[len(entries)-transcriptFirstMax:]
+	if since == 0 && older > 0 {
 		res["truncated"] = true
+		res["olderOffset"] = older
 	}
 	if entries == nil {
 		entries = []tEntry{}
 	}
 	res["entries"] = entries
-	res["offset"] = base + int64(used)
+	res["offset"] = used
 	return res, nil
 }

@@ -1,8 +1,11 @@
 package api
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 const transcriptFixture = `{"type":"summary","summary":"x"}
@@ -75,5 +78,111 @@ func TestTailState(t *testing.T) {
 		if strings.Contains(c.in, "claude-opus-5-5") && model != "claude-opus-5-5" {
 			t.Fatalf("%s: modelo %q", c.name, model)
 		}
+	}
+}
+
+func TestWaitingDetection(t *testing.T) {
+	ask := `{"type":"assistant","uuid":"a","message":{"id":"m","content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[{"question":"Qual cor?","options":[{"label":"Azul"},{"label":"Verde"}]}]}}]}}`
+	bash := `{"type":"assistant","uuid":"b","message":{"id":"m2","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"ls"}}]}}`
+	res := `{"type":"user","uuid":"r","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"}]}}`
+	txt := `{"type":"user","uuid":"u","message":{"role":"user","content":"oi"}}`
+
+	if p := lastPendingTool([]byte(bash + "\n" + res + "\n")); p != nil {
+		t.Fatalf("ferramenta com resultado não está pendente: %+v", p)
+	}
+	if p := lastPendingTool([]byte(bash + "\n" + txt + "\n")); p != nil {
+		t.Fatalf("mensagem do usuário cancela a pendência: %+v", p)
+	}
+	p := lastPendingTool([]byte(txt + "\n" + bash + "\n"))
+	if p == nil || p.Name != "Bash" {
+		t.Fatalf("pendente = %+v", p)
+	}
+
+	// AskUserQuestion: espera na hora, com pergunta e opções do input
+	pa := lastPendingTool([]byte(ask + "\n"))
+	w := detectWaiting(pa, time.Second, "", false)
+	if !w.Waiting || w.Tool != "AskUserQuestion" || w.Question != "Qual cor?" || len(w.Options) != 2 || w.Options[1] != "Verde" {
+		t.Fatalf("ask = %+v", w)
+	}
+	// Bash recém-chamado, sem tela: ainda não; depois de 8 s: sim
+	if w := detectWaiting(p, 2*time.Second, "", false); w.Waiting {
+		t.Fatalf("cedo demais: %+v", w)
+	}
+	if w := detectWaiting(p, 9*time.Second, "", false); !w.Waiting || w.Tool != "Bash" {
+		t.Fatalf("pendente > 8 s = %+v", w)
+	}
+	// tela legível sem pedido: ferramenta lenta não é espera
+	if w := detectWaiting(p, 30*time.Second, "● Rodando npm install\n  ...", true); w.Waiting {
+		t.Fatalf("ferramenta lenta com tela limpa: %+v", w)
+	}
+	// pedido de permissão na tela é o sinal forte
+	screen := "╭────╮\n│ Bash command │\n│ rm -rf x │\n│ Do you want to proceed? │\n│ ❯ 1. Yes │\n│   2. Yes, and don't ask again │\n│   3. No, and tell Claude what to do differently │\n╰────╯\n  Esc to cancel"
+	w = detectWaiting(p, time.Second, screen, true)
+	if !w.Waiting || w.Tool != "Bash" || w.Question != "Do you want to proceed?" || len(w.Options) != 3 || w.Options[0] != "Yes" {
+		t.Fatalf("permissão = %+v", w)
+	}
+	// sem ferramenta pendente mas com pedido na tela
+	if w := detectWaiting(nil, 0, screen, true); !w.Waiting || w.Tool != "permission" {
+		t.Fatalf("só tela = %+v", w)
+	}
+	if w := detectWaiting(nil, 0, "> \n  ? for shortcuts", true); w.Waiting {
+		t.Fatalf("tela ociosa = %+v", w)
+	}
+	// resposta do próprio agente citando opções numeradas: sem cursor ❯ nem rodapé, não é pedido
+	reply := "Would you like to continue?\n  1. Option A\n  2. Option B\n\n> \n  ? for shortcuts"
+	if w := detectWaiting(nil, 0, reply, true); w.Waiting {
+		t.Fatalf("resposta com lista numerada = %+v", w)
+	}
+	// só o cursor, ou só o rodapé, bastam
+	cursorOnly := "Would you like to continue?\n❯ 1. Option A\n  2. Option B"
+	if w := detectWaiting(nil, 0, cursorOnly, true); !w.Waiting || len(w.Options) != 2 {
+		t.Fatalf("só cursor = %+v", w)
+	}
+	footerOnly := "Would you like to continue?\n  1. Option A\n  2. Option B\n  Esc to cancel"
+	if w := detectWaiting(nil, 0, footerOnly, true); !w.Waiting || len(w.Options) != 2 {
+		t.Fatalf("só rodapé = %+v", w)
+	}
+	// AskUserQuestion com multiSelect ou várias perguntas: multi
+	multiIn := json.RawMessage(`{"questions":[{"question":"A?","multiSelect":true,"options":[{"label":"x"},{"label":"y"}]}]}`)
+	if _, _, m := askQuestion(multiIn); !m {
+		t.Fatal("multiSelect devia ser multi")
+	}
+	two := json.RawMessage(`{"questions":[{"question":"A?","options":[{"label":"x"}]},{"question":"B?","options":[{"label":"y"}]}]}`)
+	if _, _, m := askQuestion(two); !m {
+		t.Fatal("duas perguntas deviam ser multi")
+	}
+}
+
+func TestTranscriptWindowBefore(t *testing.T) {
+	var sb strings.Builder
+	for i := 0; i < 10; i++ {
+		sb.WriteString(fmt.Sprintf(`{"type":"user","uuid":"u%d","message":{"role":"user","content":"mensagem %d"}}`+"\n", i, i))
+	}
+	data := sb.String()
+	size := int64(len(data))
+	r := strings.NewReader(data)
+	// primeira carga: só as 4 últimas; olderOffset aponta o início da u6
+	es, used, older, err := transcriptWindow(r, 0, size, 4, true)
+	if err != nil || len(es) != 4 || es[0].ID != "u6" || used != size {
+		t.Fatalf("1ª carga: %v %d %+v", err, used, es)
+	}
+	if want := int64(strings.Index(data, `"uuid":"u6"`)) - int64(len(`{"type":"user",`)); older != want {
+		t.Fatalf("olderOffset = %d, esperado %d", older, want)
+	}
+	// página anterior: termina em older; 3 entradas -> u3..u5, ainda há mais antes
+	es, _, older2, err := transcriptWindow(r, 0, older, 3, true)
+	if err != nil || len(es) != 3 || es[0].ID != "u3" || es[2].ID != "u5" || older2 == 0 {
+		t.Fatalf("página 2: %v %+v older=%d", err, es, older2)
+	}
+	// última página: nada mais antes (olderOffset 0)
+	es, _, older3, _ := transcriptWindow(r, 0, older2, 3, true)
+	if len(es) != 3 || es[0].ID != "u0" || older3 != 0 {
+		t.Fatalf("página 3: %+v older=%d", es, older3)
+	}
+	// janela que começa no meio de uma linha descarta a linha parcial
+	mid := int64(strings.Index(data, "mensagem 5"))
+	es, _, _, _ = transcriptWindow(r, mid, size, 100, false)
+	if len(es) == 0 || es[0].ID != "u6" {
+		t.Fatalf("meio de linha: %+v", es)
 	}
 }

@@ -20,6 +20,8 @@ import ChatView from './components/ChatView'
 import Logo from './components/Logo'
 import CardMenu from './components/CardMenu'
 import { deleteCard, startCanvasRename } from './cardActions'
+import ConfirmHost from './components/ConfirmHost'
+import { useChatMonitor } from './useChatMonitor'
 import { Plus } from './components/icons'
 import { CARD_H, CARD_W, NOTE_H, NOTE_W, edgeMode, notesApi, toWorkspace, uniqueTitle, useStore, type CanvasNode, type CardNode, type NoteCard, type NoteNode as NoteNodeModel } from './store'
 import type { CanvasEvent, Preset, Workspace } from '../electron/types'
@@ -216,6 +218,8 @@ export default function App() {
           data: { mode: e.mode ?? 'control' }
         }))
     })
+    // trocou de espaço de trabalho: esquece chat/rascunhos/não lidas de quem não está mais aqui
+    useStore.getState().pruneChat(new Set(nodes.map((n) => n.id)))
     requestAnimationFrame(() => {
       if (ws.viewport) rfRef.current.setViewport(ws.viewport)
       else if (nodes.length) rfRef.current.fitView({ padding: 0.2, minZoom: 0.4, maxZoom: 1 })
@@ -394,7 +398,7 @@ export default function App() {
     [handleEvent]
   )
 
-  // Modo Chat: "Abrir terminal" volta ao canvas e centraliza o card
+  // Modo Chat: "Ver no canvas" volta ao canvas e centraliza o card
   const openTerminal = useCallback(
     (id: string) => {
       const st = useStore.getState()
@@ -531,7 +535,7 @@ export default function App() {
       try {
         await loadWorkspace(list.find((w) => w !== name) ?? 'default')
       } catch (err) {
-        window.alert(`Falha ao abrir workspace: ${ipcError(err).message}`)
+        window.alert(`Falha ao abrir o espaço de trabalho: ${ipcError(err).message}`)
         await loadWorkspace('default').catch(() => undefined)
       }
       await refreshWorkspaces()
@@ -571,6 +575,28 @@ export default function App() {
     () => (linkFrom ? nodes.map((n) => (n.id === linkFrom ? { ...n, className: 'link-src' } : n)) : nodes),
     [nodes, linkFrom]
   )
+  // vigia agentes Claude (estado, não lidas, avisos) mesmo fora do Modo Chat
+  useChatMonitor(ready)
+
+  // atalhos: Ctrl+1 Canvas, Ctrl+2 Chat, Ctrl+K busca de agente (só no chat: no terminal é "apagar linha")
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return
+      const st = useStore.getState()
+      if (e.key === '1' || e.key === '2') {
+        e.preventDefault()
+        e.stopPropagation()
+        st.setViewMode(e.key === '1' ? 'canvas' : 'chat')
+      } else if ((e.key === 'k' || e.key === 'K') && st.viewMode === 'chat') {
+        e.preventDefault()
+        e.stopPropagation()
+        window.dispatchEvent(new CustomEvent('colmeia:focus-filter'))
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [])
+
   const minimapColor = useMemo(() => {
     const map = new Map(presets.map((p) => [p.id, p.color]))
     return (n: CanvasNode) => (n.type === 'note' ? '#e8b04a' : map.get(n.data.preset) ?? '#8b93a7')
@@ -672,7 +698,7 @@ export default function App() {
           <CardMenu id={nodeMenu.id} x={nodeMenu.x} y={nodeMenu.y} onClose={() => setNodeMenu(null)} onRename={() => startCanvasRename(nodeMenu.id)} />
         ) : (
           <div className="edge-menu" style={{ left: nodeMenu.x, top: nodeMenu.y }} onMouseLeave={() => setNodeMenu(null)}>
-            <button onClick={() => { startCanvasRename(nodeMenu.id); setNodeMenu(null) }}>Renomear</button>
+            <button onClick={() => { const rid = nodeMenu.id; setNodeMenu(null); setTimeout(() => startCanvasRename(rid), 80) }}>Renomear</button>
             <button onClick={() => { useStore.getState().set({ linkFrom: nodeMenu.id }); setNodeMenu(null) }}>Criar link</button>
             <div className="menu-sep" />
             <button className="danger" onClick={() => { deleteCard(nodeMenu.id); setNodeMenu(null) }}>Fechar nota</button>
@@ -680,6 +706,7 @@ export default function App() {
         ))}
       {menu && <EdgeMenu {...menu} onClose={() => setMenu(null)} />}
       <BroadcastBar />
+      <ConfirmHost />
     </div>
   )
 }

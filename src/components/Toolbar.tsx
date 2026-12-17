@@ -78,7 +78,7 @@ function WorkspaceMenu({ onSwitch, onCreate, onRename, onDelete }: {
       setOpen(false)
       return
     }
-    if (count === 0 || window.confirm('Trocar de workspace desconecta os terminais deste (sessões persistentes continuam em segundo plano). Continuar?')) {
+    if (count === 0 || window.confirm('Trocar de espaço de trabalho desconecta os terminais deste (sessões persistentes continuam em segundo plano). Continuar?')) {
       setOpen(false)
       onSwitch(name)
     }
@@ -118,7 +118,7 @@ function WorkspaceMenu({ onSwitch, onCreate, onRename, onDelete }: {
   }
 
   const deleteWorkspace = async () => {
-    if (!window.confirm(`Excluir o workspace "${workspace}"? Os terminais dele serão encerrados e os cards salvos perdidos (arquivos .md das notas ficam no vault).`)) return
+    if (!window.confirm(`Excluir o espaço de trabalho "${workspace}"? Os terminais dele serão encerrados e os cards salvos perdidos (arquivos .md das notas ficam no vault).`)) return
     setOpen(false)
     try {
       await onDelete(workspace)
@@ -129,7 +129,7 @@ function WorkspaceMenu({ onSwitch, onCreate, onRename, onDelete }: {
 
   return (
     <div className="agents ws-menu" ref={root}>
-      <button className="ws-pill" onClick={() => setOpen((o) => !o)} title="Workspace">
+      <button className="ws-pill" onClick={() => setOpen((o) => !o)} title="Espaço de trabalho">
         <LayoutGrid size={16} />
         <span className="ws-pill-name">{workspace}</span>
         <ChevronDown size={14} />
@@ -149,7 +149,7 @@ function WorkspaceMenu({ onSwitch, onCreate, onRename, onDelete }: {
             <input
               className="ws-input"
               autoFocus
-              placeholder="nome do workspace"
+              placeholder="nome do espaço de trabalho"
               onBlur={(e) => createWorkspace(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') createWorkspace(e.currentTarget.value)
@@ -271,10 +271,10 @@ function ViewSwitch() {
   return (
     <div className="view-switch" role="tablist" aria-label="Modo de exibição" data-mode={mode}>
       <i className="vs-thumb" />
-      <button role="tab" aria-selected={mode === 'canvas'} className={mode === 'canvas' ? 'on' : ''} onClick={() => setMode('canvas')} title="Canvas com os terminais">
+      <button role="tab" aria-selected={mode === 'canvas'} className={mode === 'canvas' ? 'on' : ''} onClick={() => setMode('canvas')} title="Canvas com os terminais (Ctrl+1)">
         Canvas
       </button>
-      <button role="tab" aria-selected={mode === 'chat'} className={mode === 'chat' ? 'on' : ''} onClick={() => setMode('chat')} title="Conversa com os agentes">
+      <button role="tab" aria-selected={mode === 'chat'} className={mode === 'chat' ? 'on' : ''} onClick={() => setMode('chat')} title="Conversa com os agentes (Ctrl+2)">
         Chat
       </button>
     </div>

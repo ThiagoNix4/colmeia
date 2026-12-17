@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import { NodeResizer, type NodeProps } from '@xyflow/react'
 import { freshIds, notesApi, useStore, type NoteNode as NoteNodeModel } from '../store'
 import { registerCard } from '../cardActions'
+import RenameInput from '../components/RenameInput'
 import Ports from '../components/Ports'
 import { Check, Copy, RotateCw, StickyNote, X } from '../components/icons'
 
@@ -211,16 +212,7 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
           <StickyNote size={13} />
         </span>
         {editing ? (
-          <input
-            className="title-input nodrag"
-            autoFocus
-            defaultValue={data.title}
-            onBlur={(e) => commitTitle(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') commitTitle(e.currentTarget.value)
-              if (e.key === 'Escape') setEditing(false)
-            }}
-          />
+          <RenameInput className="title-input nodrag" value={data.title} onDone={(v) => (v === null ? setEditing(false) : commitTitle(v))} />
         ) : (
           <span className="title" title="Duplo clique para renomear" onDoubleClick={() => setEditing(true)}>
             {data.title}

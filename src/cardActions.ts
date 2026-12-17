@@ -51,4 +51,16 @@ export function deleteCard(id: string) {
   st.removeCard(id)
 }
 
-export const confirmDelete = (title: string) => window.confirm(`Excluir o agente "${title}"? O terminal será fechado.`)
+/** Pede confirmação (diálogo do app, ConfirmHost) e exclui o agente se o usuário aceitar. */
+export function requestDelete(id: string) {
+  const n = useStore.getState().nodes.find((x) => x.id === id)
+  if (!n) return
+  useStore.getState().set({ deleteAsk: { id, title: n.data.title } })
+}
+
+export function confirmedDelete(id: string) {
+  const st = useStore.getState()
+  st.set({ deleteAsk: null })
+  if (st.chatCard === id) st.set({ chatCard: null })
+  deleteCard(id)
+}

@@ -429,8 +429,33 @@ function daemonMain() {
   ipcMain.on('pty:setMeta', (_e, id: string, patch: { title?: string }) => fire('pty.setMeta', { id, patch }))
   ipcMain.handle('pty:send', (_e, ids: string[], text: string) => call('pty.send', { ids, text }))
   ipcMain.handle('pty:list', () => call('pty.list'))
-  ipcMain.handle('transcript:get', (_e, id: string, since?: number, session?: string, statusOnly?: boolean) =>
-    call('transcript', { id, since: since ?? 0, session, statusOnly: !!statusOnly })
+  ipcMain.on('app:focusWindow', () => {
+    if (!win) return
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  })
+  // imagem colada no chat: vira arquivo temporário que o Claude Code lê com @caminho
+  ipcMain.handle('app:savePastedImage', (_e, data: ArrayBuffer) => {
+    const buf = Buffer.from(data)
+    if (!buf.length || buf.length > 25 << 20) throw new Error('imagem inválida')
+    const dir = path.join(os.tmpdir(), 'colmeia-paste')
+    fs.mkdirSync(dir, { recursive: true })
+    // apaga colagens com mais de um dia
+    try {
+      for (const f of fs.readdirSync(dir)) {
+        const p = path.join(dir, f)
+        if (Date.now() - fs.statSync(p).mtimeMs > 24 * 3600_000) fs.rmSync(p, { force: true })
+      }
+    } catch {
+      /* limpeza é opcional */
+    }
+    const file = path.join(dir, `${Date.now()}.png`)
+    fs.writeFileSync(file, buf)
+    return file
+  })
+  ipcMain.handle('transcript:get', (_e, id: string, since?: number, session?: string, statusOnly?: boolean, before?: number) =>
+    call('transcript', { id, since: since ?? 0, session, statusOnly: !!statusOnly, before: before ?? 0 })
   )
 
   ipcMain.handle('app:info', async () => {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
-import { confirmDelete, deleteCard, restartCard, wakeCard } from '../cardActions'
+import { requestDelete, restartCard, wakeCard } from '../cardActions'
 import { CLAUDE_MODELS, cardKind } from './chatUtil'
 import { Crosshair, Link, Moon, Pencil, RotateCw, Sparkles, Trash2 } from './icons'
 
@@ -55,7 +55,7 @@ export default function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: 
 
   return (
     <div className="edge-menu card-menu" ref={ref} style={pos} onContextMenu={(e) => e.preventDefault()}>
-      <button onClick={act(onRename)}>
+      <button onClick={act(() => setTimeout(onRename, 80))}>
         <Pencil size={14} /> Renomear
       </button>
       {isClaude && status !== 'exited' && (
@@ -84,7 +84,7 @@ export default function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: 
       </button>
       {onOpenCanvas && (
         <button onClick={act(onOpenCanvas)}>
-          <Crosshair size={14} /> Abrir no canvas
+          <Crosshair size={14} /> Ver no canvas
         </button>
       )}
       <button
@@ -97,7 +97,7 @@ export default function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: 
         <Link size={14} /> Criar link
       </button>
       <div className="menu-sep" />
-      <button className="danger" onClick={act(() => confirmDelete(node.data.title) && deleteCard(id))}>
+      <button className="danger" onClick={act(() => requestDelete(id))}>
         <Trash2 size={14} /> Excluir
       </button>
     </div>

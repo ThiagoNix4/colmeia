@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { CanvasEvent, LinkEdge, CardInfo, MemReport, NoteCard, Preset, ProviderKeyStatus, ProviderModel, ProviderStatus, SpawnRequest, TranscriptResult, UsageReport, UsageSettings, Workspace } from './types'
 
 const on = <A extends unknown[]>(channel: string, cb: (...args: A) => void) => {
@@ -43,6 +43,18 @@ const api = {
       get: (): Promise<{ keep: boolean }> => ipcRenderer.invoke('keepDaemon:get'),
       set: (keep: boolean): Promise<{ keep: boolean }> => ipcRenderer.invoke('keepDaemon:set', keep)
     },
+    /** Traz a janela para a frente (clique numa notificação). */
+    focusWindow: () => ipcRenderer.send('app:focusWindow'),
+    /** Salva uma imagem colada (PNG) em arquivo temporário e devolve o caminho. */
+    savePastedImage: (data: ArrayBuffer): Promise<string> => ipcRenderer.invoke('app:savePastedImage', data),
+    /** Caminho no disco de um arquivo arrastado para a janela ('' se não houver). */
+    pathForFile: (f: File): string => {
+      try {
+        return webUtils.getPathForFile(f)
+      } catch {
+        return ''
+      }
+    },
     onCanvasEvent: (cb: (ev: CanvasEvent) => void) => on('canvas:event', cb),
     /** O main pede um flush do workspace antes de fechar. Responder com flushed(). */
     onFlush: (cb: () => void) => on('app:flush', cb),
@@ -50,8 +62,8 @@ const api = {
   },
   transcript: {
     /** Conversa do card Claude (Modo Chat); since = offset devolvido na chamada anterior. */
-    get: (id: string, since?: number, session?: string, statusOnly?: boolean): Promise<TranscriptResult> =>
-      ipcRenderer.invoke('transcript:get', id, since, session, statusOnly)
+    get: (id: string, since?: number, session?: string, statusOnly?: boolean, before?: number): Promise<TranscriptResult> =>
+      ipcRenderer.invoke('transcript:get', id, since, session, statusOnly, before)
   },
   opencode: {
     /** ids provider/modelo de `opencode models` */

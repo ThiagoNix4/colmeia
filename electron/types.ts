@@ -209,6 +209,8 @@ export interface TranscriptEntry {
   msgId?: string
   role: 'user' | 'assistant'
   ts?: string
+  /** Byte do arquivo onde a entrada começa (0 = início ou desconhecido). */
+  off?: number
   blocks: TranscriptBlock[]
 }
 export interface TranscriptResult {
@@ -225,5 +227,18 @@ export interface TranscriptResult {
   model?: string
   /** A conversa mudou/encolheu: descarte o que tinha. */
   reset?: boolean
+  /** Há mensagens anteriores; passe olderOffset como `before` para carregá-las. */
   truncated?: boolean
+  olderOffset?: number
+  /** Resposta de uma chamada com `before` (página antiga). */
+  older?: boolean
+  /** Tamanho do arquivo da conversa (para contar mensagens novas). */
+  size?: number
+  /** O agente espera o usuário (pergunta, permissão ou plano). */
+  waiting?: boolean
+  waitingTool?: string
+  question?: string
+  options?: string[]
+  /** Pergunta com várias partes (multiSelect ou mais de uma): só dá para responder no canvas. */
+  waitingMulti?: boolean
 }
