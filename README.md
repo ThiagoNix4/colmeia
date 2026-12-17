@@ -9,6 +9,13 @@ Feito para Linux (testado no Arch, Wayland/GNOME), com versão beta para Windows
 - Go 1.22+ (compila o daemon `colmeiad`)
 - Opcional: `claude` (Claude Code) e `opencode` no PATH
 
+## Novidades da 0.5.0
+- **Modo Chat:** converse com os agentes em balões, como num app de mensagens (botão "Canvas | Chat" na barra de cima).
+- **Responda perguntas do agente por botões**, pare o agente, troque o modelo, cole imagens e receba avisos quando ele terminar.
+- **Menu do agente** com Renomear, Trocar modelo, Reiniciar, Excluir e mais; visual com animações.
+
+Detalhes em [docs/dev/release-notes-0.5.0.md](docs/dev/release-notes-0.5.0.md).
+
 ## Novidades da 0.4.1
 - **Botão direito no card não cola mais nada no terminal:** antes o Claude Code e o opencode recebiam o clique e colavam o que estava copiado.
 - **Menu "Criar link"** abre no ponto do clique mesmo com o canvas com zoom.
