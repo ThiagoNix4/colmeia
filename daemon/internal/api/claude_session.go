@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"colmeia/daemon/internal/auth"
@@ -37,6 +38,15 @@ func claudeProjectDirName(cwd string) string {
 	}, cwd)
 }
 
+// sameProjectDir compara nomes de pasta de projeto: sem diferenciar caixa só no Windows (no Linux
+// /home/Ana e /home/ana são pastas diferentes).
+func sameProjectDir(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
 // claudeSessionExists: o Claude Code grava cada conversa em <config>/projects/<pasta>/<uuid>.jsonl.
 // "--resume <id>" só enxerga a pasta do cwd atual: aqui confere só ela.
 func claudeSessionExists(uuid, cwd string) bool {
@@ -52,9 +62,9 @@ func claudeSessionExists(uuid, cwd string) bool {
 			continue
 		}
 		n := e.Name()
-		match := strings.EqualFold(n, name)
+		match := sameProjectDir(n, name)
 		if !match && len(name) > 200 {
-			match = len(n) >= 200 && strings.EqualFold(n[:200], name[:200])
+			match = len(n) >= 200 && sameProjectDir(n[:200], name[:200])
 		}
 		if match {
 			if _, err := os.Stat(filepath.Join(root, n, uuid+".jsonl")); err == nil {

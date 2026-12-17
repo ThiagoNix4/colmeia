@@ -17,11 +17,11 @@ import (
 // (<config>/projects/<pasta>/<uuid>.jsonl) e devolve só o que a UI precisa mostrar.
 
 const (
-	transcriptTextMax   = 2000    // tool_use.input e tool_result.text
-	transcriptMsgMax    = 40000   // texto de mensagem
-	transcriptFirstMax  = 300     // entradas na primeira carga
-	transcriptReadMax   = 8 << 20 // primeira carga: lê no máximo o final de 8 MB
-	transcriptTailBytes = 256 << 10
+	transcriptTextMax    = 2000    // tool_use.input e tool_result.text
+	transcriptMsgMax     = 40000   // texto de mensagem
+	transcriptFirstMax   = 300     // entradas na primeira carga
+	transcriptReadMax    = 8 << 20 // primeira carga: lê no máximo o final de 8 MB
+	transcriptTailBytes  = 256 << 10
 	transcriptOlderBytes = 2 << 20 // página de mensagens anteriores
 )
 
@@ -215,9 +215,9 @@ func claudeSessionFile(uuid, cwd string) string {
 			if !e.IsDir() {
 				continue
 			}
-			match := strings.EqualFold(n, name)
+			match := sameProjectDir(n, name)
 			if !match && len(name) > 200 {
-				match = len(n) >= 200 && strings.EqualFold(n[:200], name[:200])
+				match = len(n) >= 200 && sameProjectDir(n[:200], name[:200])
 			}
 			if match {
 				p := filepath.Join(root, n, uuid+".jsonl")

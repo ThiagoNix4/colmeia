@@ -47,6 +47,16 @@ func TestParseTranscript(t *testing.T) {
 	}
 }
 
+func TestClaudeProjectDirName(t *testing.T) {
+	// Linux: a barra inicial vira "-"; espaços e acentos também
+	if got := claudeProjectDirName("/home/ana/meu projeto/ç"); got != "-home-ana-meu-projeto--" {
+		t.Fatalf("linux = %q", got)
+	}
+	if got := claudeProjectDirName(`C:\Users\ana\app`); got != "C--Users-ana-app" {
+		t.Fatalf("windows = %q", got)
+	}
+}
+
 func TestTruncRunes(t *testing.T) {
 	got := truncRunes(strings.Repeat("é", 50), 11)
 	if !strings.HasSuffix(got, "…") || len([]rune(got)) > 7 {

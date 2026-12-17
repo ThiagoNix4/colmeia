@@ -434,13 +434,21 @@ function daemonMain() {
     if (win.isMinimized()) win.restore()
     win.show()
     win.focus()
+    // Linux: o gerenciador de janelas pode negar o foco a quem não é a janela ativa (no Wayland/GNOME
+    // pode virar só o aviso "janela pronta"); pedir o foco ao app aumenta a chance onde é permitido
+    if (process.platform === 'linux') app.focus({ steal: true })
   })
   // imagem colada no chat: vira arquivo temporário que o Claude Code lê com @caminho
   ipcMain.handle('app:savePastedImage', (_e, data: ArrayBuffer) => {
     const buf = Buffer.from(data)
     if (!buf.length || buf.length > 25 << 20) throw new Error('imagem inválida')
     const dir = path.join(os.tmpdir(), 'colmeia-paste')
-    fs.mkdirSync(dir, { recursive: true })
+    // /tmp é compartilhado no Linux: pasta só do usuário (0700) e nunca de outro dono
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    if (process.platform !== 'win32' && typeof process.getuid === 'function') {
+      const st = fs.lstatSync(dir)
+      if (!st.isDirectory() || st.uid !== process.getuid()) throw new Error('pasta temporária insegura')
+    }
     // apaga colagens com mais de um dia
     try {
       for (const f of fs.readdirSync(dir)) {
@@ -451,7 +459,7 @@ function daemonMain() {
       /* limpeza é opcional */
     }
     const file = path.join(dir, `${Date.now()}.png`)
-    fs.writeFileSync(file, buf)
+    fs.writeFileSync(file, buf, { mode: 0o600 })
     return file
   })
   ipcMain.handle('transcript:get', (_e, id: string, since?: number, session?: string, statusOnly?: boolean, before?: number) =>
