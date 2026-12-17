@@ -264,6 +264,22 @@ function SettingsMenu() {
   )
 }
 
+/** Alterna entre o canvas de terminais e o chat com o Gerente. */
+function ViewSwitch() {
+  const mode = useStore((s) => s.viewMode)
+  const setMode = useStore((s) => s.setViewMode)
+  return (
+    <div className="view-switch" role="tablist" aria-label="Modo de exibição">
+      <button role="tab" aria-selected={mode === 'canvas'} className={mode === 'canvas' ? 'on' : ''} onClick={() => setMode('canvas')} title="Canvas com os terminais">
+        Canvas
+      </button>
+      <button role="tab" aria-selected={mode === 'chat'} className={mode === 'chat' ? 'on' : ''} onClick={() => setMode('chat')} title="Conversa com os agentes">
+        Chat
+      </button>
+    </div>
+  )
+}
+
 export default function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCreateWorkspace, onRenameWorkspace, onDeleteWorkspace }: Props) {
   const cwd = useStore((s) => s.cwd)
 
@@ -278,6 +294,8 @@ export default function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCre
         <Logo size={20} />
         <span className="brand-name">Colmeia</span>
       </div>
+
+      <ViewSwitch />
 
       <WorkspaceMenu onSwitch={onSwitchWorkspace} onCreate={onCreateWorkspace} onRename={onRenameWorkspace} onDelete={onDeleteWorkspace} />
 

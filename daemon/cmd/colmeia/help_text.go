@@ -36,6 +36,7 @@ const helpText = `colmeia — controla o Colmeia
   colmeia workspace root [<pasta>]              mostra/define a pasta do projeto do workspace (define: Manager; "" limpa)
   colmeia hibernate <id>                        encerra o processo do agente mantendo a conversa (Manager/UI)
   colmeia wake <id>                             retoma um card hibernado na mesma conversa (Manager/UI)
+  colmeia transcript <id> [--since N] [--json]  conversa do card Claude (lida do .jsonl): texto legível; --since = offset em bytes; --json = bruto
   colmeia mem [--json]                          RAM de cada card (árvore de processos) e RAM livre do sistema
   colmeia providers [--short] [--json] [--refresh]
                                                status dos providers de IA (claude, opencode, codex)

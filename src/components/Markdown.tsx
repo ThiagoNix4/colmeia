@@ -1,0 +1,135 @@
+import { Fragment, memo, type ReactNode } from 'react'
+
+// Markdown mínimo e seguro para o Modo Chat: tudo vira elemento React (nunca HTML cru),
+// então o texto do agente é sempre escapado. Suporta negrito, itálico, `código`, blocos de
+// código, listas, títulos, citações, linhas e links http(s)/mailto.
+
+const INLINE = /(`+)([^`]+?)\1|\*\*([^*]+?)\*\*|\*([^*\s][^*]*?)\*|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g
+
+const safeUrl = (u: string) => (/^(https?:\/\/|mailto:)/i.test(u) ? u : null)
+
+function inline(text: string, key = ''): ReactNode[] {
+  const out: ReactNode[] = []
+  let last = 0
+  let n = 0
+  for (const m of text.matchAll(INLINE)) {
+    const at = m.index ?? 0
+    if (at > last) out.push(text.slice(last, at))
+    const k = `${key}${n++}`
+    if (m[2] !== undefined) out.push(<code key={k}>{m[2]}</code>)
+    else if (m[3] !== undefined) out.push(<strong key={k}>{inline(m[3], k + '.')}</strong>)
+    else if (m[4] !== undefined) out.push(<em key={k}>{inline(m[4], k + '.')}</em>)
+    else if (m[5] !== undefined) {
+      const href = safeUrl(m[6])
+      out.push(
+        href ? (
+          <a key={k} href={href} target="_blank" rel="noreferrer noopener">
+            {inline(m[5], k + '.')}
+          </a>
+        ) : (
+          m[0]
+        )
+      )
+    } else if (m[7] !== undefined) {
+      out.push(
+        <a key={k} href={m[7]} target="_blank" rel="noreferrer noopener">
+          {m[7]}
+        </a>
+      )
+    }
+    last = at + m[0].length
+  }
+  if (last < text.length) out.push(text.slice(last))
+  return out
+}
+
+const reFence = /^\s*```\s*([\w+-]*)\s*$/
+const reHead = /^(#{1,6})\s+(.*)$/
+const reHr = /^\s*([-*_])(\s*\1){2,}\s*$/
+const reQuote = /^\s*>\s?(.*)$/
+const reItem = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/
+
+function blocks(src: string): ReactNode[] {
+  const lines = src.replace(/\r\n?/g, '\n').split('\n')
+  const out: ReactNode[] = []
+  let i = 0
+  const startsBlock = (l: string) => reFence.test(l) || reHead.test(l) || reHr.test(l) || reQuote.test(l) || reItem.test(l)
+  while (i < lines.length) {
+    const line = lines[i]
+    if (!line.trim()) {
+      i++
+      continue
+    }
+    const key = `b${out.length}`
+    const fence = line.match(reFence)
+    if (fence) {
+      const code: string[] = []
+      i++
+      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) code.push(lines[i++])
+      i++ // fecha a cerca (ou fim do texto, com a cerca ainda aberta)
+      out.push(
+        <pre key={key} className="md-pre" data-lang={fence[1] || undefined}>
+          <code>{code.join('\n')}</code>
+        </pre>
+      )
+      continue
+    }
+    const head = line.match(reHead)
+    if (head) {
+      const Tag = `h${Math.min(head[1].length + 2, 6)}` as 'h3'
+      out.push(<Tag key={key}>{inline(head[2])}</Tag>)
+      i++
+      continue
+    }
+    if (reHr.test(line)) {
+      out.push(<hr key={key} />)
+      i++
+      continue
+    }
+    if (reQuote.test(line)) {
+      const q: string[] = []
+      while (i < lines.length && reQuote.test(lines[i])) q.push(lines[i++].replace(reQuote, '$1'))
+      out.push(<blockquote key={key}>{blocks(q.join('\n'))}</blockquote>)
+      continue
+    }
+    if (reItem.test(line)) {
+      const ordered = /\d/.test(line.match(reItem)![2])
+      const items: { depth: number; text: string }[] = []
+      while (i < lines.length && reItem.test(lines[i])) {
+        const m = lines[i].match(reItem)!
+        items.push({ depth: Math.min(Math.floor(m[1].replace(/\t/g, '  ').length / 2), 4), text: m[3] })
+        i++
+      }
+      const List = ordered ? 'ol' : 'ul'
+      out.push(
+        <List key={key}>
+          {items.map((it, j) => (
+            <li key={j} style={it.depth ? { marginLeft: it.depth * 16 } : undefined}>
+              {inline(it.text, `l${j}.`)}
+            </li>
+          ))}
+        </List>
+      )
+      continue
+    }
+    const para: string[] = []
+    while (i < lines.length && lines[i].trim() && (para.length === 0 || !startsBlock(lines[i]))) para.push(lines[i++])
+    out.push(
+      <p key={key}>
+        {para.map((l, j) => (
+          <Fragment key={j}>
+            {j > 0 && <br />}
+            {inline(l, `p${j}.`)}
+          </Fragment>
+        ))}
+      </p>
+    )
+  }
+  return out
+}
+
+function Markdown({ text }: { text: string }) {
+  return <div className="md">{blocks(text)}</div>
+}
+
+export default memo(Markdown)

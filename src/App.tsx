@@ -16,6 +16,7 @@ import NoteNode from './nodes/NoteNode'
 import SmartEdge from './edges/SmartEdge'
 import Toolbar from './components/Toolbar'
 import BroadcastBar from './components/BroadcastBar'
+import ChatView from './components/ChatView'
 import { CARD_H, CARD_W, edgeMode, notesApi, toWorkspace, useStore, type CanvasNode, type CardNode, type NoteCard, type NoteNode as NoteNodeModel } from './store'
 import type { CanvasEvent, Preset, Workspace } from '../electron/types'
 
@@ -57,6 +58,7 @@ export default function App() {
   const nodes = useStore((s) => s.nodes)
   const edges = useStore((s) => s.edges)
   const ready = useStore((s) => s.ready)
+  const viewMode = useStore((s) => s.viewMode)
   const presets = useStore((s) => s.presets)
   const onNodesChange = useStore((s) => s.onNodesChange)
   const onEdgesChange = useStore((s) => s.onEdgesChange)
@@ -333,6 +335,18 @@ export default function App() {
     [handleEvent]
   )
 
+  // Modo Chat: "Abrir terminal" volta ao canvas e centraliza o card
+  const openTerminal = useCallback(
+    (id: string) => {
+      const st = useStore.getState()
+      st.set({ nodes: st.nodes.map((n) => (n.selected === (n.id === id) ? n : { ...n, selected: n.id === id })) })
+      st.setViewMode('canvas')
+      // espera o canvas voltar a ter tamanho antes de centralizar
+      setTimeout(() => handleEvent({ type: 'focusCard', id }), 80)
+    },
+    [handleEvent]
+  )
+
   const newCard = useCallback(
     async (presetId: string) => {
       const st = useStore.getState()
@@ -499,7 +513,7 @@ export default function App() {
   }, [presets])
 
   return (
-    <div className="app">
+    <div className={`app${viewMode === 'chat' ? ' chat-mode' : ''}`}>
       <Toolbar
         onNewCard={newCard}
         onNewNote={newNote}
@@ -508,7 +522,7 @@ export default function App() {
         onRenameWorkspace={renameWorkspace}
         onDeleteWorkspace={deleteWorkspace}
       />
-      <div className="canvas">
+      <div className={`canvas${viewMode === 'chat' ? ' chat-on' : ''}`}>
         {ready && (
           <ReactFlow<CanvasNode>
             nodes={shownNodes}
@@ -581,6 +595,7 @@ export default function App() {
             </p>
           </div>
         )}
+        {viewMode === 'chat' && ready && <ChatView onOpenTerminal={openTerminal} />}
       </div>
       {linkFrom && <div className="link-banner">Clique nos cards para ligar · Esc para sair</div>}
       {nodeMenu && (

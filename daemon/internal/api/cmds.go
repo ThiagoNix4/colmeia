@@ -335,6 +335,8 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		return s.keepCmd(from, cmd, a)
 	case "mem":
 		return s.memCmd()
+	case "transcript":
+		return s.transcriptCmd(from, a)
 	case "providers.list", "providers.refresh", "providers.test":
 		return s.providersCmd(cmd, a)
 	case "providers.models":

@@ -530,6 +530,44 @@ func run_(argv []string) error {
 			return fmt.Errorf("uso: colmeia %s <id>", cmd)
 		}
 		return void("card."+cmd, args{"id": p.pos[0]})
+	case "transcript":
+		a := args{"id": p.at(0)}
+		if flags["since"] != nil {
+			a["since"] = num(flags["since"])
+		}
+		r, err := call("transcript", a)
+		if err != nil {
+			return err
+		}
+		if truthy(flags["json"]) {
+			b, _ := json.MarshalIndent(r, "", "  ")
+			fmt.Println(string(b))
+			return nil
+		}
+		m := asMap(r)
+		if !truthy(m["found"]) {
+			fmt.Println("(sem conversa gravada ainda)")
+			return nil
+		}
+		for _, ev := range asList(m["entries"]) {
+			e := asMap(ev)
+			who := "você"
+			if mstr(e, "role") == "assistant" {
+				who = "claude"
+			}
+			for _, bv := range asList(e["blocks"]) {
+				b := asMap(bv)
+				switch mstr(b, "kind") {
+				case "text":
+					fmt.Printf("%s: %s\n", who, mstr(b, "text"))
+				case "tool_use":
+					fmt.Printf("  [%s] %s\n", mstr(b, "name"), mstr(b, "summary"))
+				case "tool_result":
+					fmt.Printf("  -> %s\n", strings.ReplaceAll(mstr(b, "text"), "\n", " "))
+				}
+			}
+		}
+		fmt.Printf("(offset %s%s)\n", show(m["offset"]), map[bool]string{true: ", trabalhando", false: ""}[truthy(m["working"])])
 	case "mem":
 		r, err := call("mem", nil)
 		if err != nil {

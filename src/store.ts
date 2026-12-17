@@ -44,7 +44,25 @@ export const CARD_H = 400
 export const NOTE_W = 420
 export const NOTE_H = 320
 
+export type ViewMode = 'canvas' | 'chat'
+const VIEW_KEY = 'colmeia.viewMode'
+const loadViewMode = (): ViewMode => {
+  try {
+    return localStorage.getItem(VIEW_KEY) === 'chat' ? 'chat' : 'canvas'
+  } catch {
+    return 'canvas'
+  }
+}
+
 interface State {
+  /** Modo Chat: canvas continua montado (escondido) para os terminais não perderem a saída. */
+  viewMode: ViewMode
+  setViewMode: (m: ViewMode) => void
+  /** Agente aberto no chat (null = Gerente). */
+  chatCard: string | null
+  /** Card ocupado, inferido da conversa (Modo Chat). */
+  chatWorking: Record<string, boolean>
+  setChatWorking: (id: string, w: boolean) => void
   ready: boolean
   workspace: string
   workspaces: string[]
@@ -98,6 +116,20 @@ function scheduleNoteGeometry(get: () => State, node: NoteNode) {
 }
 
 export const useStore = create<State>((set, get) => ({
+  viewMode: loadViewMode(),
+  setViewMode: (m) => {
+    try {
+      localStorage.setItem(VIEW_KEY, m)
+    } catch {
+      /* sem localStorage: vale só nesta sessão */
+    }
+    set({ viewMode: m })
+  },
+  chatCard: null,
+  chatWorking: {},
+  setChatWorking: (id, w) => {
+    if (!!get().chatWorking[id] !== w) set({ chatWorking: { ...get().chatWorking, [id]: w } })
+  },
   ready: false,
   workspace: 'default',
   workspaces: [],

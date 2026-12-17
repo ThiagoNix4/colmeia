@@ -21,6 +21,7 @@ Requer o app aberto (fala por socket Unix: `$XDG_RUNTIME_DIR/colmeia.sock`; over
 | `ask <id> <texto...> [--idle 8] [--lines N] [--result] [--raw]` | `send` + espera + leitura; timeout 900 s |
 | `link <a> <b>` / `focus <id>` / `kill <id>` | Ligar, centralizar, fechar |
 | `detach <id>` / `sessions` | Soltar card mantendo o processo no daemon / listar sessões |
+| `transcript <id> [--since N] [--json]` | Conversa do card Claude lida do `.jsonl` do Claude Code (texto legível; `--since` = offset em bytes; `--json` traz `entries`, `offset`, `working`). Base do Modo Chat |
 | `screenshot [arq.png]` / `whoami` / `ping` | Utilitários |
 
 `<id>` aceita id exato, prefixo ou título (sem diferenciar maiúsculas). `-` como texto lê do stdin.

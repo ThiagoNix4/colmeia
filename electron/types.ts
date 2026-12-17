@@ -196,3 +196,33 @@ export interface MemReport {
   /** card hibernado neste passe para liberar RAM */
   relieved?: string
 }
+
+/** Modo Chat: bloco de uma mensagem da conversa do Claude Code (lida do .jsonl pelo daemon). */
+export type TranscriptBlock =
+  | { kind: 'text'; text: string }
+  | { kind: 'tool_use'; name: string; input: string; summary?: string; toolUseId?: string }
+  | { kind: 'tool_result'; text: string; isError?: boolean; toolUseId?: string }
+export interface TranscriptEntry {
+  id: string
+  /** Mesma mensagem do assistente gravada em várias linhas (a UI junta). */
+  msgId?: string
+  role: 'user' | 'assistant'
+  ts?: string
+  blocks: TranscriptBlock[]
+}
+export interface TranscriptResult {
+  id: string
+  /** Conversa atual do card (muda após /clear). */
+  session: string
+  found: boolean
+  entries: TranscriptEntry[]
+  /** Passe como `since` na próxima chamada. */
+  offset: number
+  /** O agente está trabalhando (inferido da conversa). */
+  working: boolean
+  /** Modelo da última resposta do assistente (ex.: claude-opus-5-5). */
+  model?: string
+  /** A conversa mudou/encolheu: descarte o que tinha. */
+  reset?: boolean
+  truncated?: boolean
+}

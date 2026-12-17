@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { CanvasEvent, LinkEdge, CardInfo, MemReport, NoteCard, Preset, ProviderKeyStatus, ProviderModel, ProviderStatus, SpawnRequest, UsageReport, UsageSettings, Workspace } from './types'
+import type { CanvasEvent, LinkEdge, CardInfo, MemReport, NoteCard, Preset, ProviderKeyStatus, ProviderModel, ProviderStatus, SpawnRequest, TranscriptResult, UsageReport, UsageSettings, Workspace } from './types'
 
 const on = <A extends unknown[]>(channel: string, cb: (...args: A) => void) => {
   const fn = (_e: IpcRendererEvent, ...args: unknown[]) => cb(...(args as A))
@@ -47,6 +47,11 @@ const api = {
     /** O main pede um flush do workspace antes de fechar. Responder com flushed(). */
     onFlush: (cb: () => void) => on('app:flush', cb),
     flushed: () => ipcRenderer.send('app:flushed')
+  },
+  transcript: {
+    /** Conversa do card Claude (Modo Chat); since = offset devolvido na chamada anterior. */
+    get: (id: string, since?: number, session?: string, statusOnly?: boolean): Promise<TranscriptResult> =>
+      ipcRenderer.invoke('transcript:get', id, since, session, statusOnly)
   },
   opencode: {
     /** ids provider/modelo de `opencode models` */

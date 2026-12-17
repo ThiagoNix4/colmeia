@@ -26,7 +26,10 @@ Fluxo: Electron UI (`src/`) → preload IPC → `electron/main.ts` (ponte fina, 
 `~/.config/colmeia/`: `presets.json`, `workspaces/<nome>.json`, `state.json`, `notes/<ws>.json`, `history/<id>.log` (≤ 512 KB). `XDG_CONFIG_HOME tem prioridade. Socket: `$XDG_RUNTIME_DIR/colmeia.sock` (0600).
 
 ## Socket
-JSON por linha: `{id, cmd, args}` → `{id, ok, result|error}`. Comandos: `ping presets list sessions spawn send key broadcast read wait link focus screenshot kill detach` e `note.*`.
+JSON por linha: `{id, cmd, args}` → `{id, ok, result|error}`. Comandos: `ping presets list sessions spawn send key broadcast read wait transcript link focus screenshot kill detach` e `note.*`.
+
+## Modo Chat
+Toolbar `Canvas | Chat` (`viewMode` no store, salvo em `localStorage colmeia.viewMode`). O canvas fica montado e escondido (`visibility`) para os PTYs/xterm continuarem. `src/components/ChatView.tsx` (+ `ChatSidebar`, `Markdown`) lê a conversa de cards Claude pelo comando `transcript` (`daemon/internal/api/transcript.go`): acha `<CLAUDE_CONFIG_DIR|~/.claude>/projects/<cwd com não-alfanuméricos → ->/<uuid>.jsonl`, onde `<uuid>` vem de `sessions/claude-<card>.txt` (statusline) ou do id fixo do card. Polling de 1,5 s por offset; envio = `pty.send` (igual ao BroadcastBar); modelo = `/model <opus|sonnet|haiku>`.
 
 ## Rodar
 `npm install` · `npm run dev` · `npm run build` · `npm run install-app` · `npm run dist` (AppImage + deb). Requer Node 20+ e Go.

@@ -429,6 +429,9 @@ function daemonMain() {
   ipcMain.on('pty:setMeta', (_e, id: string, patch: { title?: string }) => fire('pty.setMeta', { id, patch }))
   ipcMain.handle('pty:send', (_e, ids: string[], text: string) => call('pty.send', { ids, text }))
   ipcMain.handle('pty:list', () => call('pty.list'))
+  ipcMain.handle('transcript:get', (_e, id: string, since?: number, session?: string, statusOnly?: boolean) =>
+    call('transcript', { id, since: since ?? 0, session, statusOnly: !!statusOnly })
+  )
 
   ipcMain.handle('app:info', async () => {
     await ready
