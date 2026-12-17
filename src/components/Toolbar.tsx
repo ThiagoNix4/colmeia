@@ -269,7 +269,8 @@ function ViewSwitch() {
   const mode = useStore((s) => s.viewMode)
   const setMode = useStore((s) => s.setViewMode)
   return (
-    <div className="view-switch" role="tablist" aria-label="Modo de exibição">
+    <div className="view-switch" role="tablist" aria-label="Modo de exibição" data-mode={mode}>
+      <i className="vs-thumb" />
       <button role="tab" aria-selected={mode === 'canvas'} className={mode === 'canvas' ? 'on' : ''} onClick={() => setMode('canvas')} title="Canvas com os terminais">
         Canvas
       </button>
@@ -296,6 +297,7 @@ export default function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCre
       </div>
 
       <ViewSwitch />
+      <span className="tb-sep" />
 
       <WorkspaceMenu onSwitch={onSwitchWorkspace} onCreate={onCreateWorkspace} onRename={onRenameWorkspace} onDelete={onDeleteWorkspace} />
 
@@ -319,6 +321,8 @@ export default function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCre
         <Folder size={16} />
         <span className="folder-name">{basename(cwd) || '…'}</span>
       </button>
+
+      <span className="tb-sep" />
 
       <ProvidersPanel />
 

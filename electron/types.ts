@@ -121,6 +121,7 @@ export type CanvasEvent =
   | { type: 'unlink'; source: string; target: string }
   | { type: 'note-changed'; id: string; mtime: number }
   | { type: 'focusCard'; id: string }
+  | { type: 'sent'; from: string; to: string }
   | { type: 'layout'; cards: LayoutItem[]; notes: LayoutItem[] }
 
 /** Medidor de uso por agente de IA */

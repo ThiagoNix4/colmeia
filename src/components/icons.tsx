@@ -32,6 +32,11 @@ import {
   StickyNote,
   TerminalSquare,
   Trash2,
+  User,
+  MessagesSquare,
+  Ellipsis,
+  Link,
+  Sparkles,
   X,
   type LucideIcon
 } from 'lucide-react'
@@ -62,6 +67,11 @@ export {
   StickyNote,
   TerminalSquare,
   Trash2,
+  User,
+  MessagesSquare,
+  Ellipsis,
+  Link,
+  Sparkles,
   X
 }
 

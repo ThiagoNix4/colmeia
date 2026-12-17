@@ -1,0 +1,54 @@
+import { useStore } from './store'
+
+// Ações de card compartilhadas entre o canvas (menu do botão direito, cabeçalho) e o Modo Chat.
+// O card montado (TerminalNode/NoteNode) registra os próprios handlers (renomear inline, reiniciar com
+// reset do xterm, fechar com animação); sem ele (fora da tela) cai no caminho direto pelo store/IPC.
+
+type Handlers = { rename?: () => void; restart?: () => void; remove?: () => void }
+const handlers = new Map<string, Handlers>()
+
+export function registerCard(id: string, h: Handlers) {
+  handlers.set(id, h)
+  return () => {
+    if (handlers.get(id) === h) handlers.delete(id)
+  }
+}
+
+/** Renomeia no store e no daemon (mesmo caminho do cabeçalho do card). */
+export function renameCard(id: string, raw: string) {
+  const title = raw.trim()
+  const n = useStore.getState().nodes.find((x) => x.id === id)
+  if (!title || !n || n.data.title === title) return
+  if (n.type === 'note') useStore.getState().patchNote(id, { title })
+  else {
+    useStore.getState().patchCard(id, { title })
+    window.canvas.pty.setMeta(id, { title })
+  }
+}
+
+/** Abre a edição do título no próprio card do canvas (se estiver montado). */
+export const startCanvasRename = (id: string) => handlers.get(id)?.rename?.()
+
+export async function restartCard(id: string) {
+  const h = handlers.get(id)
+  if (h?.restart) return h.restart()
+  await window.canvas.pty.restart(id)
+  useStore.getState().patchCard(id, { status: 'running', exitCode: null })
+}
+
+export async function wakeCard(id: string) {
+  const res = await window.canvas.pty.wake(id)
+  if (res) useStore.getState().patchCard(id, { status: res.info.alive ? 'running' : 'exited', exitCode: res.info.exitCode })
+}
+
+/** Fecha o card (mata o terminal). A confirmação é de quem chama. */
+export function deleteCard(id: string) {
+  const h = handlers.get(id)
+  if (h?.remove) return h.remove()
+  const st = useStore.getState()
+  const n = st.nodes.find((x) => x.id === id)
+  if (n?.type === 'terminal') window.canvas.pty.kill(id)
+  st.removeCard(id)
+}
+
+export const confirmDelete = (title: string) => window.confirm(`Excluir o agente "${title}"? O terminal será fechado.`)

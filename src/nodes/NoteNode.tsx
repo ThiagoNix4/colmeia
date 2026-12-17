@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { NodeResizer, type NodeProps } from '@xyflow/react'
-import { notesApi, useStore, type NoteNode as NoteNodeModel } from '../store'
+import { freshIds, notesApi, useStore, type NoteNode as NoteNodeModel } from '../store'
+import { registerCard } from '../cardActions'
 import Ports from '../components/Ports'
 import { Check, Copy, RotateCw, StickyNote, X } from '../components/icons'
 
@@ -14,6 +15,8 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
   const [editing, setEditing] = useState(false)
   const [save, setSave] = useState<'idle' | 'dirty' | 'saving' | 'saved' | 'conflict'>('idle')
   const [copied, setCopied] = useState(false)
+  const fresh = useRef(freshIds.has(id))
+  const [leaving, setLeaving] = useState(false)
   // dirty evita gravar o texto vazio do primeiro render por cima do .md
   const dirty = useRef(false)
   const textRef = useRef('')
@@ -182,7 +185,8 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
     }
     // sai do canvas; o .md continua no vault (deleteFile = false)
     await api?.remove(workspace, id).catch(() => undefined)
-    removeNote(id)
+    setLeaving(true)
+    setTimeout(() => removeNote(id), 180)
   }
 
   // Delete/Backspace com a nota selecionada (App.tsx dispara o evento)
@@ -196,9 +200,11 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
     return () => window.removeEventListener('colmeia:close-nodes', h)
   }, [id])
 
+  useEffect(() => registerCard(id, { rename: () => setEditing(true), remove: () => void closeRef.current() }), [id])
+
   return (
     <>
-    <div className={`card note-card ${selected ? 'selected' : ''}`} style={{ ['--accent' as string]: 'var(--gold)' }}>
+    <div className={`card note-card ${selected ? 'selected' : ''}${fresh.current ? ' fresh' : ''}${leaving ? ' leaving' : ''}`} style={{ ['--accent' as string]: 'var(--gold)' }}>
       <NodeResizer isVisible={selected} minWidth={240} minHeight={160} lineClassName="resize-line" handleClassName="resize-handle" />
       <div className="card-header">
         <span className="card-tool note-tool">

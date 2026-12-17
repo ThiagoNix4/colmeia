@@ -427,6 +427,9 @@ func Append(ws, ref, text string) (float64, error) {
 		return 0, err
 	}
 	cur, _ := os.ReadFile(f)
+	if len(cur) > 0 && cur[len(cur)-1] != '\n' && !strings.HasPrefix(text, "\n") {
+		cur = append(cur, '\n')
+	}
 	if err := writeAtomic(f, append(cur, text...)); err != nil {
 		return 0, err
 	}

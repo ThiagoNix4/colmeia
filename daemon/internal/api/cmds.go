@@ -518,7 +518,7 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		id := newCardID()
 		title, _ := a["title"].(string)
 		if title == "" {
-			title = fmt.Sprintf("%s %s", label, id[:4])
+			title = label
 		}
 		cwd, _ := a["cwd"].(string)
 		if cwd == "" {
@@ -588,6 +588,9 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		}
 		if !t.Send(id, text, a["enter"] != false) {
 			return nil, errors.New("card encerrado")
+		}
+		if from != "" { // a UI mostra um pulso no link
+			s.emit(Args{"type": "sent", "from": from, "to": id})
 		}
 		return Args{"id": id, "sent": true}, nil
 	case "clear":
@@ -939,15 +942,18 @@ func noteMap(n notes.NoteCard, linked *bool) Args {
 	return m
 }
 
-// uniqueTitle: acrescenta -2, -3… se outro card já usa o título.
+// uniqueTitle: acrescenta " 2", " 3"… se outro card do mesmo workspace já usa o título.
 func (s *Server) uniqueTitle(t term.Manager, title string) string {
 	used := map[string]bool{}
 	for _, c := range t.List() {
+		if !s.visible(c.ID) {
+			continue
+		}
 		used[strings.ToLower(c.Title)] = true
 	}
 	out := title
 	for n := 2; used[strings.ToLower(out)]; n++ {
-		out = fmt.Sprintf("%s-%d", title, n)
+		out = fmt.Sprintf("%s %d", title, n)
 	}
 	return out
 }

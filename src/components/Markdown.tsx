@@ -1,4 +1,5 @@
-import { Fragment, memo, type ReactNode } from 'react'
+import { Fragment, memo, useState, type ReactNode } from 'react'
+import { Check, Copy } from './icons'
 
 // Markdown mínimo e seguro para o Modo Chat: tudo vira elemento React (nunca HTML cru),
 // então o texto do agente é sempre escapado. Suporta negrito, itálico, `código`, blocos de
@@ -68,9 +69,7 @@ function blocks(src: string): ReactNode[] {
       while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) code.push(lines[i++])
       i++ // fecha a cerca (ou fim do texto, com a cerca ainda aberta)
       out.push(
-        <pre key={key} className="md-pre" data-lang={fence[1] || undefined}>
-          <code>{code.join('\n')}</code>
-        </pre>
+        <CodeBlock key={key} lang={fence[1]} code={code.join('\n')} />
       )
       continue
     }
@@ -126,6 +125,34 @@ function blocks(src: string): ReactNode[] {
     )
   }
   return out
+}
+
+/** Bloco de código com o botão "Copiar". */
+function CodeBlock({ lang, code }: { lang?: string; code: string }) {
+  const [copied, setCopied] = useState(false)
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(code)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1400)
+    } catch {
+      /* sem clipboard */
+    }
+  }
+  return (
+    <div className="md-code">
+      <div className="md-code-bar">
+        <span>{lang || 'código'}</span>
+        <button className="md-copy" onClick={copy} title="Copiar o código">
+          {copied ? <Check size={12} /> : <Copy size={12} />}
+          {copied ? 'Copiado' : 'Copiar'}
+        </button>
+      </div>
+      <pre className="md-pre">
+        <code>{code}</code>
+      </pre>
+    </div>
+  )
 }
 
 function Markdown({ text }: { text: string }) {

@@ -101,6 +101,13 @@ export default function AgentsMenu({ onNewCard }: Props) {
   const root = useRef<HTMLDivElement>(null)
   const hasDraft = draft !== null
 
+  // o estado vazio do canvas abre este menu
+  useEffect(() => {
+    const h = () => setOpen(true)
+    window.addEventListener('colmeia:open-agents', h)
+    return () => window.removeEventListener('colmeia:open-agents', h)
+  }, [])
+
   useEffect(() => {
     if (!open) return
     const onDown = (e: MouseEvent) => {

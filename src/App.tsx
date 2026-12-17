@@ -17,7 +17,11 @@ import SmartEdge from './edges/SmartEdge'
 import Toolbar from './components/Toolbar'
 import BroadcastBar from './components/BroadcastBar'
 import ChatView from './components/ChatView'
-import { CARD_H, CARD_W, edgeMode, notesApi, toWorkspace, useStore, type CanvasNode, type CardNode, type NoteCard, type NoteNode as NoteNodeModel } from './store'
+import Logo from './components/Logo'
+import CardMenu from './components/CardMenu'
+import { deleteCard, startCanvasRename } from './cardActions'
+import { Plus } from './components/icons'
+import { CARD_H, CARD_W, NOTE_H, NOTE_W, edgeMode, notesApi, toWorkspace, uniqueTitle, useStore, type CanvasNode, type CardNode, type NoteCard, type NoteNode as NoteNodeModel } from './store'
 import type { CanvasEvent, Preset, Workspace } from '../electron/types'
 
 const nodeTypes = { terminal: TerminalNode, note: NoteNode }
@@ -80,40 +84,86 @@ export default function App() {
       const nh = n.height ?? n.measured?.height ?? CARD_H
       return p.x < n.position.x + nw && p.x + cw > n.position.x && p.y < n.position.y + nh && p.y + ch > n.position.y
     })
-    return hit ? undefined : p
+    if (hit) return undefined
+    // fora da tela? deixa o freeSpot achar um lugar visível
+    const el = document.querySelector('.canvas .react-flow') as HTMLElement | null
+    const r = el?.getBoundingClientRect()
+    if (r && r.width && r.height) {
+      const tl = rfRef.current.screenToFlowPosition({ x: r.left, y: r.top })
+      const br = rfRef.current.screenToFlowPosition({ x: r.right, y: r.bottom })
+      if (p.x < tl.x || p.y < tl.y || p.x + cw > br.x || p.y + ch > br.y) return undefined
+    }
+    return p
   }, [])
 
-  /** Posição livre perto do centro da tela (ou ao lado de outro card), sem sobrepor cards. */
-  const freeSpot = useCallback((nearId?: string) => {
-    const { nodes } = useStore.getState()
-    const GAP = 40
-    const overlaps = (p: { x: number; y: number }) =>
-      nodes.some((n) => {
-        const w = n.width ?? n.measured?.width ?? CARD_W
-        const h = n.height ?? n.measured?.height ?? CARD_H
-        return p.x < n.position.x + w + GAP && p.x + CARD_W + GAP > n.position.x && p.y < n.position.y + h + GAP && p.y + CARD_H + GAP > n.position.y
-      })
-    const near = nearId ? nodes.find((n) => n.id === nearId) : undefined
-    const c = rfRef.current.screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
-    const origin = near
-      ? { x: near.position.x + (near.width ?? CARD_W) + 80, y: near.position.y }
-      : { x: c.x - CARD_W / 2, y: c.y - CARD_H / 2 }
-    if (!overlaps(origin)) return origin
-    // procura em anéis crescentes ao redor da origem
-    const stepX = CARD_W + GAP
-    const stepY = CARD_H + GAP
-    for (let r = 1; r < 12; r++) {
-      const ring: { x: number; y: number }[] = []
-      for (let dx = -r; dx <= r; dx++)
-        for (let dy = -r; dy <= r; dy++)
-          if (Math.max(Math.abs(dx), Math.abs(dy)) === r) ring.push({ x: origin.x + dx * stepX, y: origin.y + dy * stepY })
-      // preferir direita/baixo quando há "near"
-      ring.sort((a, b) => Math.hypot(a.x - origin.x, a.y - origin.y) - Math.hypot(b.x - origin.x, b.y - origin.y))
-      const hit = ring.find((p) => !overlaps(p) && (!near || p.x >= near.position.x))
-      if (hit) return hit
-    }
-    return { x: origin.x + 40, y: origin.y + 40 }
+  /** Área do canvas visível, em coordenadas do fluxo. */
+  const viewRect = useCallback(() => {
+    const el = document.querySelector('.canvas .react-flow') as HTMLElement | null
+    const r = el?.getBoundingClientRect()
+    if (!r || !r.width || !r.height) return null
+    const tl = rfRef.current.screenToFlowPosition({ x: r.left, y: r.top })
+    const br = rfRef.current.screenToFlowPosition({ x: r.right, y: r.bottom })
+    return { x: tl.x, y: tl.y, w: br.x - tl.x, h: br.y - tl.y }
   }, [])
+
+  /** Se o card novo não cabe inteiro na tela, leva o canvas até ele (suave). */
+  const reveal = useCallback(
+    (p: { x: number; y: number }, w = CARD_W, h = CARD_H) => {
+      const v = viewRect()
+      if (!v) return
+      const m = 24
+      if (p.x >= v.x + m && p.y >= v.y + m && p.x + w <= v.x + v.w - m && p.y + h <= v.y + v.h - m) return
+      const rf = rfRef.current
+      const zoom = rf.getViewport().zoom
+      if (w + m * 2 <= v.w && h + m * 2 <= v.h) rf.setCenter(p.x + w / 2, p.y + h / 2, { zoom, duration: 350 })
+      else rf.fitBounds({ x: p.x, y: p.y, width: w, height: h }, { padding: 0.12, duration: 350 })
+    },
+    [viewRect]
+  )
+
+  /** Posição livre dentro da tela (perto do centro ou ao lado de outro card), sem sobrepor cards. */
+  const freeSpot = useCallback(
+    (nearId?: string, cw = CARD_W, ch = CARD_H) => {
+      const { nodes } = useStore.getState()
+      const GAP = 40
+      const overlaps = (p: { x: number; y: number }) =>
+        nodes.some((n) => {
+          const w = n.width ?? n.measured?.width ?? CARD_W
+          const h = n.height ?? n.measured?.height ?? CARD_H
+          return p.x < n.position.x + w + GAP && p.x + cw + GAP > n.position.x && p.y < n.position.y + h + GAP && p.y + ch + GAP > n.position.y
+        })
+      const view = viewRect()
+      const m = 24
+      const inside = (p: { x: number; y: number }) =>
+        !view || (p.x >= view.x + m && p.y >= view.y + m && p.x + cw <= view.x + view.w - m && p.y + ch <= view.y + view.h - m)
+      const near = nearId ? nodes.find((n) => n.id === nearId) : undefined
+      const c = view
+        ? { x: view.x + view.w / 2, y: view.y + view.h / 2 }
+        : rfRef.current.screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
+      const origin = near
+        ? { x: near.position.x + (near.width ?? CARD_W) + 80, y: near.position.y }
+        : { x: c.x - cw / 2, y: c.y - ch / 2 }
+      if (!overlaps(origin) && inside(origin)) return origin
+      // procura em anéis crescentes ao redor da origem; prefere o que fica dentro da tela
+      const stepX = cw + GAP
+      const stepY = ch + GAP
+      let firstFree: { x: number; y: number } | undefined = !overlaps(origin) ? origin : undefined
+      for (let r = 1; r < 12; r++) {
+        const ring: { x: number; y: number }[] = []
+        for (let dx = -r; dx <= r; dx++)
+          for (let dy = -r; dy <= r; dy++)
+            if (Math.max(Math.abs(dx), Math.abs(dy)) === r) ring.push({ x: origin.x + dx * stepX, y: origin.y + dy * stepY })
+        ring.sort((a, b) => Math.hypot(a.x - origin.x, a.y - origin.y) - Math.hypot(b.x - origin.x, b.y - origin.y))
+        for (const p of ring) {
+          if (overlaps(p) || (near && p.x < near.position.x)) continue
+          if (inside(p)) return p
+          firstFree ??= p
+        }
+      }
+      return firstFree ?? { x: origin.x + 40, y: origin.y + 40 }
+    },
+    [viewRect]
+  )
 
   const loadWorkspace = useCallback(async (name?: string) => {
     const [ws, list, presets] = await Promise.all([
@@ -168,7 +218,7 @@ export default function App() {
     })
     requestAnimationFrame(() => {
       if (ws.viewport) rfRef.current.setViewport(ws.viewport)
-      else if (nodes.length) rfRef.current.fitView({ padding: 0.2 })
+      else if (nodes.length) rfRef.current.fitView({ padding: 0.2, minZoom: 0.4, maxZoom: 1 })
     })
   }, [])
 
@@ -282,11 +332,20 @@ export default function App() {
           return
         }
         switch (ev.type) {
-          case 'addCard':
-            st.addCard(ev.card, suggested(ev.card, ev.card.width, ev.card.height) ?? freeSpot(ev.near), ev.card)
+          case 'addCard': {
+            const pos = suggested(ev.card, ev.card.width, ev.card.height) ?? freeSpot(ev.near)
+            st.addCard(ev.card, pos, ev.card)
+            reveal(pos, ev.card.width || CARD_W, ev.card.height || CARD_H)
             break
-          case 'addNote':
-            st.addNote(ev.note, suggested(ev.note, ev.note.width, ev.note.height) ?? freeSpot(ev.near))
+          }
+          case 'addNote': {
+            const pos = suggested(ev.note, ev.note.width, ev.note.height) ?? freeSpot(ev.near, ev.note.width || NOTE_W, ev.note.height || NOTE_H)
+            st.addNote(ev.note, pos)
+            reveal(pos, ev.note.width || NOTE_W, ev.note.height || NOTE_H)
+            break
+          }
+          case 'sent':
+            st.pulseEdge(ev.from, ev.to)
             break
           case 'layout':
             st.applyLayout(ev.cards ?? [], ev.notes ?? [])
@@ -314,7 +373,7 @@ export default function App() {
           }
         }
     },
-    [freeSpot, suggested]
+    [freeSpot, suggested, reveal]
   )
   useEffect(
     () =>
@@ -352,9 +411,12 @@ export default function App() {
       const st = useStore.getState()
       const preset = st.presets.find((p) => p.id === presetId)
       const id = await window.canvas.app.newId()
-      st.addCard({ id, preset: presetId, title: `${preset?.label ?? presetId} ${id.slice(0, 4)}`, cwd: '' }, freeSpot())
+      const titles = useStore.getState().nodes.map((n) => n.data.title)
+      const pos = freeSpot()
+      st.addCard({ id, preset: presetId, title: uniqueTitle(preset?.label ?? presetId, titles), cwd: '' }, pos)
+      reveal(pos)
     },
-    [freeSpot]
+    [freeSpot, reveal]
   )
 
   const newNote = useCallback(async () => {
@@ -366,11 +428,13 @@ export default function App() {
     }
     try {
       const note = await api.create(st.workspace, 'Nota')
-      st.addNote(note, freeSpot())
+      const pos = freeSpot(undefined, note.width || NOTE_W, note.height || NOTE_H)
+      st.addNote(note, pos)
+      reveal(pos, note.width || NOTE_W, note.height || NOTE_H)
     } catch (err) {
       window.alert(ipcError(err).message)
     }
-  }, [freeSpot])
+  }, [freeSpot, reveal])
 
   const switchWorkspace = useCallback(
     async (name: string) => {
@@ -587,22 +651,33 @@ export default function App() {
         )}
         {ready && nodes.length === 0 && (
           <div className="empty">
-            <h2>Canvas vazio</h2>
-            <p>Crie um card ou uma nota pela barra de cima. Comece com um <b>Gerente</b> e alguns workers.</p>
+            <div className="empty-logo">
+              <Logo size={46} />
+            </div>
+            <h2>Crie seu primeiro agente</h2>
+            <p>Comece com um <b>Gerente</b> e deixe que ele chame as operárias.</p>
+            <button className="primary empty-cta" onClick={() => window.dispatchEvent(new CustomEvent('colmeia:open-agents'))}>
+              <Plus size={16} /> Novo agente
+            </button>
             <p className="hint">
-              Arraste o fundo com o botão do meio para mover · Ctrl+roda para zoom · arraste com o botão esquerdo para selecionar
-              vários
+              Botão do meio arrasta o fundo · Ctrl + roda dá zoom · botão esquerdo seleciona vários
             </p>
           </div>
         )}
         {viewMode === 'chat' && ready && <ChatView onOpenTerminal={openTerminal} />}
       </div>
       {linkFrom && <div className="link-banner">Clique nos cards para ligar · Esc para sair</div>}
-      {nodeMenu && (
-        <div className="edge-menu" style={{ left: nodeMenu.x, top: nodeMenu.y }} onMouseLeave={() => setNodeMenu(null)}>
-          <button onClick={() => { useStore.getState().set({ linkFrom: nodeMenu.id }); setNodeMenu(null) }}>Criar link</button>
-        </div>
-      )}
+      {nodeMenu &&
+        (nodes.find((n) => n.id === nodeMenu.id)?.type === 'terminal' ? (
+          <CardMenu id={nodeMenu.id} x={nodeMenu.x} y={nodeMenu.y} onClose={() => setNodeMenu(null)} onRename={() => startCanvasRename(nodeMenu.id)} />
+        ) : (
+          <div className="edge-menu" style={{ left: nodeMenu.x, top: nodeMenu.y }} onMouseLeave={() => setNodeMenu(null)}>
+            <button onClick={() => { startCanvasRename(nodeMenu.id); setNodeMenu(null) }}>Renomear</button>
+            <button onClick={() => { useStore.getState().set({ linkFrom: nodeMenu.id }); setNodeMenu(null) }}>Criar link</button>
+            <div className="menu-sep" />
+            <button className="danger" onClick={() => { deleteCard(nodeMenu.id); setNodeMenu(null) }}>Fechar nota</button>
+          </div>
+        ))}
       {menu && <EdgeMenu {...menu} onClose={() => setMenu(null)} />}
       <BroadcastBar />
     </div>

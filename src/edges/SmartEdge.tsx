@@ -1,6 +1,6 @@
 import { memo, useState } from 'react'
 import { BaseEdge, getBezierPath, Position, useInternalNode, useStore, type EdgeProps } from '@xyflow/react'
-import { edgeMode } from '../store'
+import { edgeMode, useStore as useApp } from '../store'
 import { getSlots, rectOf, type Rect, type Side } from './slots'
 
 const POSITION: Record<Side, Position> = {
@@ -38,6 +38,7 @@ function hex(x: number, y: number, r: number) {
 function SmartEdge(props: EdgeProps) {
   const { id, source, target, style, selected } = props
   const [hover, setHover] = useState(false)
+  const pulse = useApp((st) => st.pulses[id]) // texto enviado por este link agora há pouco
   const mode = edgeMode({ data: props.data } as never)
   // abelha só com hover/seleção ou card de ponta selecionado (evita repaint perpétuo)
   const endActive = useStore((st) => !!st.nodeLookup.get(source)?.internals.userNode.selected || !!st.nodeLookup.get(target)?.internals.userNode.selected)
@@ -75,6 +76,16 @@ function SmartEdge(props: EdgeProps) {
         <text className="hive-label" x={lx} y={ly - 6} textAnchor="middle">
           RESUMO
         </text>
+      )}
+      {pulse && (
+        <g key={pulse} className="hive-pulse" pointerEvents="none">
+          <circle r="9" className="hive-pulse-glow">
+            <animateMotion dur=".9s" repeatCount="1" fill="freeze" path={path} keyPoints="0;1" keyTimes="0;1" calcMode="spline" keySplines=".4 0 .2 1" />
+          </circle>
+          <circle r="3.4" className="hive-pulse-core">
+            <animateMotion dur=".9s" repeatCount="1" fill="freeze" path={path} keyPoints="0;1" keyTimes="0;1" calcMode="spline" keySplines=".4 0 .2 1" />
+          </circle>
+        </g>
       )}
       {showBee && (
         <polygon className="hive-bee" points={hex(0, 0, 2.6)}>

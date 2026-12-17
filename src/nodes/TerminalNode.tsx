@@ -3,11 +3,12 @@ import { NodeResizer, useReactFlow, type NodeProps } from '@xyflow/react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
-import { useStore, type CardNode } from '../store'
+import { freshIds, useStore, type CardNode } from '../store'
 import { subscribe } from '../terminalBus'
 import Ports from '../components/Ports'
 import { installXtermZoomFix } from '../xtermZoomFix'
 import { useMem, fmtMB } from '../memBus'
+import { registerCard } from '../cardActions'
 import { Crosshair, Moon, ProviderIcon, RotateCw, X } from '../components/icons'
 
 // RAM do card (árvore de processos); componente próprio para só ele re-renderizar a cada medição.
@@ -54,8 +55,8 @@ const USE_WEBGL = localStorage.getItem('colmeia.webgl') === '1'
 const FONT = 'CanvasTerm, "FiraCode Nerd Font Mono", monospace'
 // Carrega a fonte uma vez; o xterm precisa dela pronta para medir as células
 const fontReady = Promise.all([
-  document.fonts.load('400 13px CanvasTerm'),
-  document.fonts.load('700 13px CanvasTerm')
+  document.fonts.load('400 14px CanvasTerm'),
+  document.fonts.load('700 14px CanvasTerm')
 ]).catch(() => undefined)
 
 const isWinPath = (p: string) => /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\')
@@ -76,6 +77,12 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
   const syncWebglRef = useRef<() => void>(() => {})
   const typedRef = useRef<string[]>([])
   const waking = useRef(false)
+  const fresh = useRef(freshIds.has(id)) // animação de entrada só para card recém-criado
+  const [leaving, setLeaving] = useState(false)
+  // "trabalhando": o card emitiu saída agora há pouco (sem polling) ou o chat sabe que está ocupado
+  const [busy, setBusy] = useState(false)
+  const lastInput = useRef(0)
+  const chatBusy = useStore((s) => !!s.chatWorking[id])
 
   // Acorda o card hibernado: mantém o xterm (scrollback); o main refaz o replay; o digitado vai depois
   const wake = async () => {
@@ -115,8 +122,8 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     const host = hostRef.current!
     const term = new Terminal({
       fontFamily: FONT,
-      fontSize: 13,
-      lineHeight: 1.15,
+      fontSize: 14,
+      lineHeight: 1.2,
       cursorBlink: true,
       scrollback: SCROLLBACK_LINES,
       allowProposedApi: true,
@@ -172,17 +179,35 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     })
 
     let ready = false
+    let busyOn = false
+    let busyTimer: ReturnType<typeof setTimeout> | undefined
+    const markBusy = () => {
+      if (Date.now() - lastInput.current < 500) return // eco do que o usuário digitou
+      if (!busyOn) {
+        busyOn = true
+        setBusy(true)
+      }
+      clearTimeout(busyTimer)
+      busyTimer = setTimeout(() => {
+        busyOn = false
+        setBusy(false)
+      }, 2000)
+    }
     // chunks que chegam antes do replay ficam em buffer (B4)
     const pendingChunks: string[] = []
     const unsub = subscribe(
       id,
       (chunk) => {
-        if (ready) term.write(chunk)
+        if (ready) {
+          term.write(chunk)
+          markBusy()
+        }
         else pendingChunks.push(chunk)
       },
       (code) => patchCard(id, { status: 'exited', exitCode: code })
     )
     const onInput = term.onData((d) => {
+      lastInput.current = Date.now()
       if (statusRef.current === 'hibernated') {
         typed.push(d) // digitado enquanto acorda: enviado depois do replay
         wakeRef.current()
@@ -251,6 +276,7 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     return () => {
       disposed = true
       clearTimeout(raf)
+      clearTimeout(busyTimer)
       ro.disconnect()
       host.removeEventListener('mousedown', blockRight, true)
       host.removeEventListener('mouseup', blockRight, true)
@@ -279,7 +305,9 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
 
   const close = () => {
     window.canvas.pty.kill(id)
-    removeCard(id)
+    // sai com um fade curto antes de sumir do canvas
+    setLeaving(true)
+    setTimeout(() => removeCard(id), 180)
   }
 
   // fechar um card rodando pede um 2º clique em até 3 s (evita perder a conversa sem querer)
@@ -312,12 +340,21 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     await window.canvas.pty.restart(id)
     patchCard(id, { status: 'running', exitCode: null })
   }
+  const restartRef = useRef(restart)
+  restartRef.current = restart
+  // ações do menu (canvas e Modo Chat) chegam por aqui
+  useEffect(
+    () => registerCard(id, { rename: () => setEditing(true), restart: () => void restartRef.current(), remove: () => closeRef.current() }),
+    [id]
+  )
 
   const color = preset?.color ?? '#8b93a7'
+  const working = data.status === 'running' && (busy || chatBusy)
+  const stateClass = working ? 'working' : data.status
 
   return (
     <>
-    <div className={`card ${selected ? 'selected' : ''} ${data.status === 'hibernated' ? 'hibernated' : ''}`} style={{ ['--accent' as string]: color }}>
+    <div className={`card ${selected ? 'selected' : ''} ${data.status === 'hibernated' ? 'hibernated' : ''}${fresh.current ? ' fresh' : ''}${leaving ? ' leaving' : ''}`} style={{ ['--accent' as string]: color }}>
       <NodeResizer isVisible={selected} minWidth={360} minHeight={200} lineClassName="resize-line" handleClassName="resize-handle" />
       <div className="card-header" onDoubleClick={(e) => e.target === e.currentTarget && focusCard()}>
         <span className="card-tool" title={preset?.label ?? data.preset}>
@@ -342,9 +379,9 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
         <span className="cwd" title={data.cwd}>
           {basename(data.cwd)}
         </span>
-        <span className={`status ${data.status}`}>
-          {data.status === 'hibernated' ? <Moon size={11} /> : <i className="status-dot" />}
-          {data.status === 'exited' ? `saiu ${data.exitCode ?? ''}` : data.status === 'starting' ? 'iniciando' : data.status === 'hibernated' ? 'hibernado' : 'ativo'}
+        <span className={`status ${stateClass}`}>
+          <i className="status-dot" />
+          {data.status === 'exited' ? `saiu ${data.exitCode ?? ''}` : data.status === 'starting' ? 'iniciando' : data.status === 'hibernated' ? 'hibernado' : working ? 'trabalhando' : 'parado'}
         </span>
         {data.status === 'running' && <CardMem id={id} />}
         <span className="spacer" />

@@ -28,8 +28,8 @@ func (l listMgr) List() []term.Info { return l.infos }
 
 func TestUniqueTitle(t *testing.T) {
 	s := &Server{}
-	m := listMgr{infos: []term.Info{{Title: "A"}, {Title: "a-2"}}}
-	if got := s.uniqueTitle(m, "A"); got != "A-3" {
+	m := listMgr{infos: []term.Info{{Title: "A"}, {Title: "a 2"}}}
+	if got := s.uniqueTitle(m, "A"); got != "A 3" {
 		t.Fatal(got)
 	}
 	if got := s.uniqueTitle(m, "B"); got != "B" {

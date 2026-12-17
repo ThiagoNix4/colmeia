@@ -44,6 +44,21 @@ export const CARD_H = 400
 export const NOTE_W = 420
 export const NOTE_H = 320
 
+/** Cards/notas criados agora: só eles tocam a animação de entrada (não os remontados pelo canvas). */
+export const freshIds = new Set<string>()
+const markFresh = (id: string) => {
+  freshIds.add(id)
+  setTimeout(() => freshIds.delete(id), 800)
+}
+
+/** Título sem repetir outro card: "Gerente", "Gerente 2", "Gerente 3"… */
+export function uniqueTitle(base: string, taken: string[]): string {
+  const used = new Set(taken.map((t) => t.toLowerCase()))
+  let out = base
+  for (let n = 2; used.has(out.toLowerCase()); n++) out = `${base} ${n}`
+  return out
+}
+
 export type ViewMode = 'canvas' | 'chat'
 const VIEW_KEY = 'colmeia.viewMode'
 const loadViewMode = (): ViewMode => {
@@ -62,6 +77,9 @@ interface State {
   chatCard: string | null
   /** Card ocupado, inferido da conversa (Modo Chat). */
   chatWorking: Record<string, boolean>
+  /** Pulso viajando num link (id do link → instante), disparado quando um card manda texto a outro. */
+  pulses: Record<string, number>
+  pulseEdge: (from: string, to: string) => void
   setChatWorking: (id: string, w: boolean) => void
   ready: boolean
   workspace: string
@@ -127,6 +145,22 @@ export const useStore = create<State>((set, get) => ({
   },
   chatCard: null,
   chatWorking: {},
+  pulses: {},
+  pulseEdge: (from, to) => {
+    const hit = get().edges.filter((e) => (e.source === from && e.target === to) || (e.source === to && e.target === from))
+    if (!hit.length) return
+    const at = Date.now()
+    const next = { ...get().pulses }
+    for (const e of hit) next[e.id] = at
+    set({ pulses: next })
+    setTimeout(() => {
+      const cur = get().pulses
+      const left = { ...cur }
+      let changed = false
+      for (const e of hit) if (left[e.id] === at) { delete left[e.id]; changed = true }
+      if (changed) set({ pulses: left })
+    }, 1400)
+  },
   setChatWorking: (id, w) => {
     if (!!get().chatWorking[id] !== w) set({ chatWorking: { ...get().chatWorking, [id]: w } })
   },
@@ -220,6 +254,7 @@ export const useStore = create<State>((set, get) => ({
       dragHandle: '.card-header',
       data: { preset: card.preset, title: card.title, cwd: card.cwd, ...(card.model ? { model: card.model } : {}), ...(card.noHibernate ? { noHibernate: true } : {}), status: 'starting', exitCode: null }
     }
+    markFresh(card.id)
     set({ nodes: [...get().nodes.map((n) => ({ ...n, selected: false })), { ...node, selected: true }] })
   },
   addNote: (note, pos) => {
@@ -235,6 +270,7 @@ export const useStore = create<State>((set, get) => ({
       dragHandle: '.card-header',
       data: { title: note.title, file: note.file }
     }
+    markFresh(note.id)
     set({ nodes: [...get().nodes.map((n) => ({ ...n, selected: false })), { ...node, selected: true }] })
     // grava já a posição do freeSpot(), senão o card volta para 0,0 ao reabrir o workspace
     notesApi()

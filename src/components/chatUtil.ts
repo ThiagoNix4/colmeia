@@ -12,6 +12,13 @@ export function cardKind(preset: Preset | undefined, presetId: string): CardKind
   return 'other'
 }
 
+// Modelos do Claude Code (mesmos ids do Provider Hub: claudeModels no daemon).
+export const CLAUDE_MODELS: { id: string; name: string }[] = [
+  { id: 'opus', name: 'Claude Opus' },
+  { id: 'sonnet', name: 'Claude Sonnet' },
+  { id: 'haiku', name: 'Claude Haiku' }
+]
+
 export const KIND_LABEL: Record<CardKind, string> = {
   claude: 'Claude Code',
   opencode: 'opencode',
