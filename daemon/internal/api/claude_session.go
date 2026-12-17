@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"colmeia/daemon/internal/auth"
@@ -38,13 +37,10 @@ func claudeProjectDirName(cwd string) string {
 	}, cwd)
 }
 
-// sameProjectDir compara nomes de pasta de projeto: sem diferenciar caixa só no Windows (no Linux
-// /home/Ana e /home/ana são pastas diferentes).
+// sameProjectDir compara nomes de pasta de projeto sem diferenciar caixa (o Claude Code
+// pode gravar a pasta com caixa diferente do cwd; comportamento igual ao da 0.4.1).
 func sameProjectDir(a, b string) bool {
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(a, b)
-	}
-	return a == b
+	return strings.EqualFold(a, b)
 }
 
 // claudeSessionExists: o Claude Code grava cada conversa em <config>/projects/<pasta>/<uuid>.jsonl.
