@@ -214,6 +214,27 @@ export default function AgentsMenu({ onNewCard }: Props) {
       return next
     })
 
+  // Menu do card ("Editar agente") abre o formulário deste preset
+  useEffect(() => {
+    const h = (e: Event) => {
+      const presetId = (e as CustomEvent<{ preset?: string }>).detail?.preset
+      if (!presetId) return
+      const p = useStore.getState().presets.find((x) => x.id === presetId)
+      if (!p) return
+      setOpen(true)
+      setConfirmId(null)
+      setError('')
+      if (!p.builtin || p.configurable) edit(p)
+      else {
+        setDraft(null)
+        setPicker(false)
+      }
+    }
+    window.addEventListener('colmeia:edit-agent', h)
+    return () => window.removeEventListener('colmeia:edit-agent', h)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const save = async () => {
     if (!draft) return
     if (draft.builtin) {
@@ -298,22 +319,32 @@ export default function AgentsMenu({ onNewCard }: Props) {
   const tool = TOOLS.find((t) => t.id === draft?.tool)
   // modelo via <select> para claude/opencode/codex; "outro…" volta ao campo livre
   const modelFromList = draft?.tool === 'claude' || draft?.tool === 'opencode' || draft?.tool === 'codex'
-  const [toolModels, setToolModels] = useState<ProviderModel[]>([])
+  const [toolModels, setToolModels] = useState<{ tool: AgentTool | ''; list: ProviderModel[] }>({ tool: '', list: [] })
   const [modelOther, setModelOther] = useState(false)
   useEffect(() => {
     setModelOther(false)
   }, [draft?.id, draft?.tool])
   useEffect(() => {
-    if (!modelFromList || !draft) return
+    if (!modelFromList || !draft) {
+      setToolModels({ tool: '', list: [] })
+      return
+    }
     let live = true
+    const t = draft.tool
+    setToolModels({ tool: t, list: [] })
     window.canvas.providers
-      .models(draft.tool)
-      .then((r) => live && setToolModels(r.models))
-      .catch((e) => live && toast.erro(`Não consegui carregar os modelos de ${draft.tool}: ${errorText(e)}`))
+      .models(t)
+      .then((r) => live && setToolModels({ tool: t, list: r.models }))
+      .catch((e) => {
+        if (!live) return
+        setToolModels({ tool: t, list: [] })
+        toast.erro(`Não consegui carregar os modelos de ${t}: ${errorText(e)}`)
+      })
     return () => {
       live = false
     }
   }, [modelFromList, draft?.tool])
+  const modelList = toolModels.tool === draft?.tool ? toolModels.list : []
 
   return (
     <div className="agents" ref={root}>
@@ -363,8 +394,8 @@ export default function AgentsMenu({ onNewCard }: Props) {
                       }}
                     >
                       <option value="">sem modelo</option>
-                      {toolModels.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
-                      {draft.model && !toolModels.some((m) => m.id === draft.model) && (
+                      {modelList.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
+                      {draft.model && !modelList.some((m) => m.id === draft.model) && (
                         <option value={draft.model}>{draft.model}</option>
                       )}
                       <option value="__other__">outro…</option>

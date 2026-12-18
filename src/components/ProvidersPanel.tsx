@@ -6,6 +6,7 @@ import { ProviderIcon } from './ProviderIcon'
 import { toast } from '../toast'
 import { errorText } from '../errors'
 import { askConfirm } from '../confirm'
+import { useStore } from '../store'
 
 interface TestRes {
   ok: boolean
@@ -28,6 +29,7 @@ export default function ProvidersPanel() {
   const [keys, setKeys] = useState<Record<string, ProviderKeyStatus>>({})
   const [keyInput, setKeyInput] = useState<Record<string, string>>({})
   const [savingKey, setSavingKey] = useState<string | null>(null)
+  const [injectBusy, setInjectBusy] = useState<Record<string, boolean>>({})
   const [keyError, setKeyError] = useState<Record<string, string>>({})
   const root = useRef<HTMLDivElement>(null)
 
@@ -141,17 +143,20 @@ export default function ProvidersPanel() {
   }
 
   const saveKey = async (id: string) => {
+    const wasInject = !!keys[id]?.inject
     setSavingKey(id)
     setKeyError((e) => ({ ...e, [id]: '' }))
     try {
-      await window.canvas.providers.key.set(id, keyInput[id] ?? '')
-      const st = await window.canvas.providers.key.status(id)
-      setKeys((k) => ({ ...k, [id]: st }))
+      const r = await window.canvas.providers.key.set(id, keyInput[id] ?? '')
+      if (wasInject) useStore.getState().markKeyStale(id, 'alterada')
+      setKeyInput((m) => ({ ...m, [id]: '' }))
+      setKeys((k) => (k[id] ? { ...k, [id]: { ...k[id], saved: r.saved, masked: r.masked } } : k))
+      const st = await window.canvas.providers.key.status(id).catch(() => null)
+      if (st) setKeys((k) => ({ ...k, [id]: st }))
     } catch (e) {
       setKeyError((m) => ({ ...m, [id]: String(e instanceof Error ? e.message : e) }))
     } finally {
       setSavingKey(null)
-      setKeyInput((m) => ({ ...m, [id]: '' }))
     }
   }
 
@@ -164,21 +169,39 @@ export default function ProvidersPanel() {
       danger: true
     })
     if (!ok) return
+    const wasInject = !!keys[id]?.inject
+    setKeyError((e) => ({ ...e, [id]: '' }))
     try {
       await window.canvas.providers.key.rm(id)
-      const st = await window.canvas.providers.key.status(id)
-      setKeys((k) => ({ ...k, [id]: st }))
+      if (wasInject) useStore.getState().markKeyStale(id, 'removida')
+      setKeys((k) => (k[id] ? { ...k, [id]: { ...k[id], saved: false, masked: '', inject: false } } : k))
+      const st = await window.canvas.providers.key.status(id).catch(() => null)
+      if (st) setKeys((k) => ({ ...k, [id]: st }))
     } catch (e) {
       setKeyError((m) => ({ ...m, [id]: String(e instanceof Error ? e.message : e) }))
     }
   }
 
   const toggleInject = async (id: string, on: boolean) => {
+    if (injectBusy[id]) return
+    const prev = !!keys[id]?.inject
+    if (prev === on) return
+    setInjectBusy((b) => ({ ...b, [id]: true }))
+    setKeyError((e) => ({ ...e, [id]: '' }))
+    setKeys((k) => (k[id] ? { ...k, [id]: { ...k[id], inject: on } } : k))
     try {
       await window.canvas.providers.key.inject(id, on)
-      setKeys((k) => ({ ...k, [id]: { ...k[id], inject: on } }))
+      if (prev && !on) useStore.getState().markKeyStale(id, 'desligada')
+      if (!prev && on) useStore.getState().clearKeyStaleReason(id, 'desligada')
     } catch (e) {
+      setKeys((k) => (k[id] ? { ...k, [id]: { ...k[id], inject: prev } } : k))
       setKeyError((m) => ({ ...m, [id]: String(e instanceof Error ? e.message : e) }))
+    } finally {
+      setInjectBusy((b) => {
+        const next = { ...b }
+        delete next[id]
+        return next
+      })
     }
   }
 
@@ -302,6 +325,7 @@ export default function ProvidersPanel() {
                         <input
                           type="checkbox"
                           checked={!!keys[p.id]?.inject}
+                          disabled={!!injectBusy[p.id]}
                           onChange={(e) => void toggleInject(p.id, e.target.checked)}
                         />
                         <span>Usar esta chave nos cards novos (cobra pela API, não pela assinatura)</span>

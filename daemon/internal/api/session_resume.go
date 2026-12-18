@@ -136,6 +136,17 @@ func opencodeSessionList(cwd string) ([]ocSession, bool) {
 	return l, true
 }
 
+// opencodeSessionPicker: KeepSession (recuperação de servidor) usa o id já registrado sem
+// consultar a lista do opencode; senão escolhe normalmente (pode abrir conversa nova após /new).
+func opencodeSessionPicker(cardID, cwd string, keep bool) func() string {
+	if keep {
+		if cur := readSessionRecord("opencode", cardID); cur != "" {
+			return func() string { return cur }
+		}
+	}
+	return func() string { return opencodeSessionFor(cardID, cwd) }
+}
+
 // opencodeSessionFor: id da sessão que o card deve abrir (e registra a escolha).
 func opencodeSessionFor(cardID, cwd string) string {
 	cur := readSessionRecord("opencode", cardID)

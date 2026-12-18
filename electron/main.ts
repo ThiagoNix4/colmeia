@@ -5,7 +5,7 @@ import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { DaemonClient } from './daemonClient'
 import { INSTANCE, PRODUCT_NAME, dataDir, configDir, daemonSocketPath } from './instance'
-import type { LinkEdge, NoteCard, Preset, ProviderModel, ProviderStatus, SpawnRequest, UsageSettings, Workspace } from './types'
+import type { DaemonConnState, LinkEdge, NoteCard, Preset, ProviderModel, ProviderStatus, SpawnRequest, UsageSettings, Workspace } from './types'
 
 // win32: named pipe por usuário e instância; unix: socket em XDG_RUNTIME_DIR (ver instance.ts)
 const socketPath = daemonSocketPath()
@@ -180,6 +180,11 @@ function daemonMain() {
     await dc.connect()
     info = await dc.attach()
   }
+  let conn: DaemonConnState = { state: 'online' }
+  const setConn = (s: DaemonConnState) => {
+    conn = s
+    send('daemon:status', s)
+  }
   let ready: Promise<void> = connectAttach()
   const fatal = (err: unknown) => {
     dialog.showErrorBox(PRODUCT_NAME, `Falha ao conectar ao daemon: ${err instanceof Error ? err.message : err}`)
@@ -347,13 +352,15 @@ function daemonMain() {
   daemonFlush = () => dc.call('app.flush', {}, 3000).catch(() => {})
   daemonQuit = () => (keepDaemon() ? Promise.resolve() : dc.quitAndWait())
 
-  // Conexão caiu (fora do quit): reconecta, re-anexa e refaz o replay de todos os cards
+  // Conexão caiu (fora do quit): avisa a UI, reconecta, re-anexa e refaz o replay de todos os cards
   let reconnecting = false
-  dc.onClose(() => {
-    if (quitting || reconnecting) return
+  let reconnectP: Promise<void> | null = null
+  const startReconnect = (): Promise<void> => {
+    if (reconnectP) return reconnectP
     reconnecting = true
+    setConn({ state: 'reconnecting' })
     ensuring.clear()
-    ready = (async () => {
+    const p = (async () => {
       let last: unknown
       for (let i = 0; i < 20 && !quitting; i++) {
         try {
@@ -361,22 +368,48 @@ function daemonMain() {
           return
         } catch (e) {
           last = e
-          await new Promise((r) => setTimeout(r, 1000))
+          if (i < 19) await new Promise((r) => setTimeout(r, 1000))
         }
       }
       throw last ?? new Error('reconexão cancelada')
     })()
-    ready.then(
+    reconnectP = p
+    ready = p
+    p.then(
       async () => {
+        if (!dc.attached && !quitting) {
+          // a conexão caiu de novo logo depois de anexar: recomeça
+          reconnecting = false
+          reconnectP = null
+          void startReconnect()
+          return
+        }
         reconnecting = false
+        reconnectP = null
+        setConn({ state: 'online' })
         known.clear()
-        for (const req of reqs.values()) await ensure(req, true).catch(() => {})
+        for (const req of reqs.values()) {
+          await ensure(req, true)
+            .then((r) => send('pty:info', req.id, r.info))
+            .catch(() => {})
+        }
       },
       (e) => {
         reconnecting = false
-        if (!quitting) fatal(e)
+        reconnectP = null
+        if (!quitting) setConn({ state: 'failed', error: e instanceof Error ? e.message : String(e) })
       }
     )
+    return p
+  }
+  dc.onClose(() => {
+    if (quitting || reconnecting) return
+    void startReconnect()
+  })
+  ipcMain.handle('daemon:status:get', () => conn)
+  ipcMain.handle('daemon:retry', () => {
+    if (quitting || reconnecting || conn.state === 'online') return
+    void startReconnect()
   })
 
   // App reaberto: o primeiro ensure de cada card recria do zero a sessão que sobreviveu no daemon
@@ -386,7 +419,14 @@ function daemonMain() {
   ipcMain.handle('pty:ensure', (_e, req: SpawnRequest) => {
     if (fresh.has(req.id)) return ensure(req)
     fresh.add(req.id)
-    return ensure({ ...req, freshBefore: APP_START })
+    return ensure({ ...req, freshBefore: APP_START }).catch((e) => {
+      fresh.delete(req.id)
+      throw e
+    })
+  })
+  ipcMain.handle('pty:hibernate', async (_e, id: string) => {
+    const r = await call<{ id: string; hibernated: boolean }>('card.hibernate', { id })
+    return r
   })
   ipcMain.handle('pty:wake', async (_e, id: string) => {
     const req = reqs.get(id)

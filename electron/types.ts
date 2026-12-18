@@ -147,6 +147,9 @@ export interface UsageSettings {
   opencodeDailyLimit?: number
 }
 
+/** Estado da conexão do app com o daemon (mostrado nos cards e no aviso global). */
+export type DaemonConnState = { state: 'online' | 'reconnecting' | 'failed'; error?: string }
+
 /** Status de um provider de IA (Provider Hub). */
 export interface ProviderStatus {
   id: string

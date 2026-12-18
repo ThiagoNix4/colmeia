@@ -4,7 +4,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
 import { WebglAddon } from '@xterm/addon-webgl'
-import { freshIds, useStore, type CardNode } from '../store'
+import { freshIds, keyNoticeText, useStore, type CardNode } from '../store'
 import { subscribe } from '../terminalBus'
 import Ports from '../components/Ports'
 import { installXtermZoomFix } from '../xtermZoomFix'
@@ -12,9 +12,11 @@ import { patchWebglRenderer } from '../xtermWebglFix'
 import { useMem, fmtMB } from '../memBus'
 import { registerCard } from '../cardActions'
 import RenameInput from '../components/RenameInput'
-import { ChevronDown, Crosshair, Moon, RotateCw, Search, X } from '../components/icons'
+import { AlertTriangle, ChevronDown, ChevronUp, Crosshair, Loader2, Moon, RotateCw, Search, X } from '../components/icons'
 import { ProviderIcon } from '../components/ProviderIcon'
 import { getTermSettings, useTermSettings } from '../terminalSettings'
+import { toast } from '../toast'
+import { errorText } from '../errors'
 
 // RAM do card (árvore de processos); componente próprio para só ele re-renderizar a cada medição.
 const CardMem = ({ id }: { id: string }) => {
@@ -163,12 +165,24 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
   const applyFontRef = useRef<(n: number) => void>(() => {})
   const fitRef = useRef<() => void>(() => {})
   const chatHidden = useStore((s) => s.viewMode === 'chat')
+  const conn = useStore((s) => s.conn)
+  const chatWaking = useStore((s) => !!s.chatWaking[id])
+  const keyNotice = useStore((s) => s.keyStale[id])
   const termSettings = useTermSettings()
   const webglOnRef = useRef(termSettings.webgl)
   webglOnRef.current = termSettings.webgl
   const lastFontRef = useRef(getTermSettings().fontSize)
   const typedRef = useRef<string[]>([])
   const waking = useRef(false)
+  const ensureRef = useRef<(() => void) | null>(null)
+  const readyRef = useRef(false)
+  const restartingRef = useRef(false)
+  const [restarting, setRestarting] = useState(false)
+  const leaveTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const focusTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const searchRaf = useRef(0)
+  const dataRef = useRef(data)
+  dataRef.current = data
   const fresh = useRef(freshIds.has(id)) // animação de entrada só para card recém-criado
   const [leaving, setLeaving] = useState(false)
   // Busca no terminal (Ctrl+Shift+F; Ctrl+F continua sendo do shell)
@@ -186,13 +200,22 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
   const wake = async () => {
     if (waking.current || statusRef.current !== 'hibernated') return
     waking.current = true
+    useStore.getState().setWaking(id, true)
     try {
       const res = await window.canvas.pty.wake(id)
-      if (res) patchCard(id, { status: res.info.alive ? 'running' : 'exited', exitCode: res.info.exitCode })
-      const buf = typedRef.current.splice(0).join('')
-      if (buf) window.canvas.pty.write(id, buf)
+      if (res) {
+        patchCard(id, { status: res.info.alive ? 'running' : 'exited', exitCode: res.info.exitCode })
+        useStore.getState().clearKeyStale(id)
+        const buf = typedRef.current.splice(0).join('')
+        if (buf) window.canvas.pty.write(id, buf)
+      } else {
+        toast.erro('Não consegui acordar o agente agora.')
+      }
+    } catch (err) {
+      toast.erro(`Não consegui acordar o agente: ${errorText(err)}`)
     } finally {
       waking.current = false
+      useStore.getState().setWaking(id, false)
     }
   }
   const wakeRef = useRef(wake)
@@ -362,17 +385,25 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
       }
       if (e.code === 'KeyC') {
         const sel = term.getSelection()
-        if (sel) navigator.clipboard.writeText(sel)
+        if (sel) void navigator.clipboard.writeText(sel).catch(() => {})
         return false
       }
       if (e.code === 'KeyV') {
-        navigator.clipboard.readText().then((t) => t && term.paste(t))
+        void navigator.clipboard
+          .readText()
+          .then((t) => t && term.paste(t))
+          .catch(() => toast.erro('Não consegui colar do clipboard.'))
         return false
       }
       return true
     })
 
     let ready = false
+    const setReady = (v: boolean) => {
+      ready = v
+      readyRef.current = v
+    }
+    let ensuring = false
     let busyOn = false
     let busyTimer: ReturnType<typeof setTimeout> | undefined
     const markBusy = () => {
@@ -440,40 +471,72 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     host.addEventListener('mousedown', blockRight, true)
     host.addEventListener('mouseup', blockRight, true)
 
-    opened
-      .then(() => {
-        if (disposed) return
-        if (useStore.getState().viewMode !== 'chat') {
-          try {
-            fit.fit()
-          } catch {
-            /* ainda sem tamanho */
+    const ensureOnce = () => {
+      if (disposed || ensuring) return
+      ensuring = true
+      opened
+        .then(() => {
+          if (disposed) return
+          if (useStore.getState().viewMode !== 'chat') {
+            try {
+              fit.fit()
+            } catch {
+              /* ainda sem tamanho */
+            }
           }
-        }
-        return window.canvas.pty.ensure({ id, preset: data.preset, title: data.title, cwd: data.cwd, cols: term.cols, rows: term.rows })
-      })
-      .then((res) => {
-        if (disposed || !res) return
-        const { replay, info } = res
-        if (replay) term.write(replay)
-        ready = true
-        for (const c of pendingChunks.splice(0)) term.write(c)
-        patchCard(id, {
-          status: info.hibernated ? 'hibernated' : info.alive ? 'running' : 'exited',
-          exitCode: info.exitCode,
-          cwd: info.cwd
+          const cur = dataRef.current
+          return window.canvas.pty.ensure({ id, preset: cur.preset, title: cur.title, cwd: cur.cwd, cols: term.cols, rows: term.rows })
         })
-        doFit()
+        .then((res) => {
+          ensuring = false
+          if (disposed || !res) return
+          const { replay, info } = res
+          if (replay) term.write(replay)
+          setReady(true)
+          for (const c of pendingChunks.splice(0)) term.write(c)
+          patchCard(id, {
+            status: info.hibernated ? 'hibernated' : info.alive ? 'running' : 'exited',
+            exitCode: info.exitCode,
+            cwd: info.cwd
+          })
+          doFit()
+        })
+        .catch((e) => {
+          ensuring = false
+          if (disposed) return
+          const msg = e instanceof Error ? e.message : String(e)
+          // queda do daemon no meio do ensure: o main refaz o replay sozinho ao reconectar.
+          // Com a conexão online, timeout/pipe/socket são falhas reais do spawn: mostra o erro.
+          const transient = useStore.getState().conn.state !== 'online' || /desconect|reconex/i.test(msg)
+          if (transient) {
+            setReady(true)
+            for (const c of pendingChunks.splice(0)) term.write(c)
+            return
+          }
+          // sem isto o card fica mudo em "starting" quando o spawn falha
+          term.write(`\r\n\x1b[31m[colmeia] falha ao iniciar: ${msg}\x1b[0m\r\n`)
+          patchCard(id, { status: 'exited', exitCode: null })
+        })
+    }
+    ensureRef.current = ensureOnce
+    ensureOnce()
+    const offInfo = window.canvas.pty.onInfo((cid, info) => {
+      if (disposed || cid !== id) return
+      setReady(true)
+      for (const c of pendingChunks.splice(0)) term.write(c)
+      patchCard(id, {
+        status: info.hibernated ? 'hibernated' : info.alive ? 'running' : 'exited',
+        exitCode: info.exitCode,
+        cwd: info.cwd
       })
-      .catch((e) => {
-        // sem isto o card fica mudo em "starting" quando o spawn falha
-        if (disposed) return
-        term.write(`\r\n\x1b[31m[colmeia] falha ao iniciar: ${e instanceof Error ? e.message : String(e)}\x1b[0m\r\n`)
-        patchCard(id, { status: 'exited', exitCode: null })
-      })
+      doFit()
+    })
 
     return () => {
       disposed = true
+      ensureRef.current = null
+      readyRef.current = false
+      offInfo()
       clearTimeout(raf)
       clearTimeout(busyTimer)
       ro.disconnect()
@@ -496,7 +559,8 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
 
   const focusCard = () => {
     setCenter(positionAbsoluteX + (width ?? 0) / 2, positionAbsoluteY + (height ?? 0) / 2, { zoom: 1, duration: 300 })
-    setTimeout(() => termRef.current?.focus(), 320)
+    clearTimeout(focusTimer.current)
+    focusTimer.current = setTimeout(() => termRef.current?.focus(), 320)
   }
 
   // Foco no campo de busca ao abrir (Ctrl+Shift+F)
@@ -535,7 +599,8 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     setSearchOpen(false)
     setSearchQuery('')
     setSearchResult({ index: -1, count: 0 })
-    requestAnimationFrame(() => termRef.current?.focus())
+    cancelAnimationFrame(searchRaf.current)
+    searchRaf.current = requestAnimationFrame(() => termRef.current?.focus())
   }
 
   const searchLabel = !searchQuery
@@ -556,13 +621,22 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     window.canvas.pty.kill(id)
     // sai com um fade curto antes de sumir do canvas
     setLeaving(true)
-    setTimeout(() => removeCard(id), 180)
+    clearTimeout(leaveTimer.current)
+    leaveTimer.current = setTimeout(() => removeCard(id), 180)
   }
 
   // fechar um card rodando pede um 2º clique em até 3 s (evita perder a conversa sem querer)
   const [arming, setArming] = useState(false)
   const armTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  useEffect(() => () => clearTimeout(armTimer.current), [])
+  useEffect(
+    () => () => {
+      clearTimeout(armTimer.current)
+      clearTimeout(leaveTimer.current)
+      clearTimeout(focusTimer.current)
+      cancelAnimationFrame(searchRaf.current)
+    },
+    []
+  )
   const askClose = () => {
     if (data.status !== 'running' && data.status !== 'starting') return close()
     if (arming) {
@@ -585,21 +659,57 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
   }, [id])
 
   const restart = async () => {
-    termRef.current?.reset()
-    await window.canvas.pty.restart(id)
-    patchCard(id, { status: 'running', exitCode: null })
+    if (restartingRef.current) return
+    restartingRef.current = true
+    setRestarting(true)
+    try {
+      await window.canvas.pty.restart(id)
+      termRef.current?.reset()
+      setBusy(false)
+      const st = useStore.getState()
+      st.patchCard(id, { status: 'running', exitCode: null })
+      st.clearKeyStale(id)
+      st.setChatWorking(id, false)
+      st.setChatWaiting(id, null)
+      st.setWaking(id, false)
+      // se o ensure inicial tinha falhado (spawn/erro), refaz o anexo/replay agora
+      if (!readyRef.current) ensureRef.current?.()
+    } finally {
+      restartingRef.current = false
+      setRestarting(false)
+    }
   }
   const restartRef = useRef(restart)
   restartRef.current = restart
+  const restartWithToast = () =>
+    void restartRef.current().catch((err) => toast.erro(`Não consegui reiniciar o agente: ${errorText(err)}`))
   // ações do menu (canvas e Modo Chat) chegam por aqui
   useEffect(
-    () => registerCard(id, { rename: () => setEditing(true), restart: () => void restartRef.current(), remove: () => closeRef.current() }),
+    () => registerCard(id, { rename: () => setEditing(true), restart: () => restartRef.current(), remove: () => closeRef.current() }),
     [id]
   )
 
   const color = preset?.color ?? '#8b93a7'
-  const working = data.status === 'running' && (busy || chatBusy)
-  const stateClass = working ? 'working' : data.status
+  const working = conn.state === 'online' && data.status === 'running' && (busy || chatBusy)
+  const wakingNow = data.status === 'hibernated' && chatWaking
+  const stateClass =
+    conn.state === 'reconnecting' ? 'reconnecting' : conn.state === 'failed' ? 'failed' : wakingNow ? 'waking' : working ? 'working' : data.status
+  const statusLabel =
+    conn.state === 'reconnecting'
+      ? 'reconectando…'
+      : conn.state === 'failed'
+        ? 'sem conexão'
+        : data.status === 'exited'
+          ? `saiu ${data.exitCode ?? ''}`
+          : data.status === 'starting'
+            ? 'iniciando'
+            : data.status === 'hibernated'
+              ? wakingNow
+                ? 'acordando…'
+                : 'hibernado'
+              : working
+                ? 'trabalhando'
+                : 'parado'
 
   return (
     <>
@@ -621,7 +731,7 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
         </span>
         <span className={`status ${stateClass}`}>
           <i className="status-dot" />
-          {data.status === 'exited' ? `saiu ${data.exitCode ?? ''}` : data.status === 'starting' ? 'iniciando' : data.status === 'hibernated' ? 'hibernado' : working ? 'trabalhando' : 'parado'}
+          {statusLabel}
         </span>
         {data.status === 'running' && <CardMem id={id} />}
         <span className="spacer" />
@@ -639,8 +749,14 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
         >
           <Moon size={14} />
         </button>
-        <button className="icon nodrag" title="Reiniciar" aria-label="Reiniciar" onClick={restart}>
-          <RotateCw size={14} />
+        <button
+          className="icon nodrag"
+          title={restarting ? 'Reiniciando…' : 'Reiniciar'}
+          aria-label="Reiniciar"
+          disabled={restarting}
+          onClick={restartWithToast}
+        >
+          <RotateCw size={14} className={restarting ? 'spin' : undefined} />
         </button>
         {arming ? (
           <button
@@ -660,6 +776,15 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
           </button>
         )}
       </div>
+      {keyNotice && (
+        <div className="card-notice key-stale nodrag" role="status">
+          <AlertTriangle size={13} aria-hidden="true" />
+          <span>{keyNoticeText(keyNotice)}</span>
+          <button type="button" className="notice-btn nodrag" disabled={restarting} onClick={restartWithToast}>
+            {restarting ? 'Reiniciando…' : 'Reiniciar'}
+          </button>
+        </div>
+      )}
       {/* Wrapper posicionado: a barra de busca fica sobre o xterm, como irmã (o xterm é dono do seu host) */}
       <div className="term-wrap">
         <div
@@ -670,6 +795,31 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
             void wakeRef.current()
           }}
         />
+        {conn.state !== 'online' && (
+          <div className={`card-conn ${conn.state} nodrag nowheel nopan`} role={conn.state === 'failed' ? 'alert' : 'status'}>
+            {conn.state === 'reconnecting' ? (
+              <>
+                <Loader2 size={16} className="spin" aria-hidden="true" />
+                <span>Reconectando ao daemon…</span>
+              </>
+            ) : (
+              <>
+                <AlertTriangle size={16} aria-hidden="true" />
+                <span>Sem conexão com o daemon</span>
+                <button
+                  type="button"
+                  className="primary nodrag"
+                  onClick={() => {
+                    useStore.getState().setConn({ state: 'reconnecting' })
+                    void window.canvas.app.retryConnection().catch(() => {})
+                  }}
+                >
+                  Tentar de novo
+                </button>
+              </>
+            )}
+          </div>
+        )}
         {searchOpen && (
           <div className="term-search nodrag nowheel nopan">
             <Search size={13} className="term-search-icon" />
@@ -697,13 +847,13 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
             </span>
             <button
               type="button"
-              className="icon term-search-btn up"
+              className="icon term-search-btn"
               title="Resultado anterior (Shift+Enter)"
               aria-label="Resultado anterior"
               disabled={!searchQuery}
               onClick={() => runSearch(searchQuery, true)}
             >
-              <ChevronDown size={13} />
+              <ChevronUp size={13} />
             </button>
             <button
               type="button"

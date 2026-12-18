@@ -129,6 +129,12 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 		if err := s.checkPresetModel(in.Preset, in.Model); err != nil {
 			return nil, err
 		}
+		s.mu.Lock()
+		in.NewCard = s.newCards[in.ID]
+		if in.NewCard {
+			delete(s.newCards, in.ID)
+		}
+		s.mu.Unlock()
 		// pty vivo (e não obsoleto): só anexa, sem remontar comando/servidor/sessão a cada remount
 		req := term.SpawnReq{ID: in.ID, Cols: in.Cols, Rows: in.Rows}
 		if cur, ok := t.Get(in.ID); !ok || !cur.Alive || (in.FreshBefore > 0 && cur.Created.Before(time.UnixMilli(in.FreshBefore))) {
@@ -236,7 +242,14 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 	case "pty.list":
 		return s.cards(false), nil
 	case "app.newId":
-		return newCardID(), nil
+		id := newCardID()
+		s.mu.Lock()
+		if s.newCards == nil {
+			s.newCards = map[string]bool{}
+		}
+		s.newCards[id] = true
+		s.mu.Unlock()
+		return id, nil
 	case "app.flush":
 		t.FlushAll()
 		return nil, nil

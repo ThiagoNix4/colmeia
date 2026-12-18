@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -149,36 +150,73 @@ func computeRoot() string {
 	var cfg struct {
 		Root string `json:"root"`
 	}
-	readJSON(configFile(), &cfg)
-	if cfg.Root != "" {
+	if readJSON(configFile(), &cfg) && cfg.Root != "" {
 		return abs(cfg.Root)
 	}
-	var obs struct {
-		Vaults map[string]struct {
-			Path string `json:"path"`
-			Open bool   `json:"open"`
-		} `json:"vaults"`
-	}
-	readJSON(obsidianFile(), &obs)
-	pick := ""
-	for _, v := range obs.Vaults {
-		if v.Open && v.Path != "" {
-			pick = v.Path
-			break
+	root := fallbackRoot()
+	// Se já existem notas na pasta padrão antiga, continua nela mesmo depois de o Obsidian aparecer.
+	if !hasNotes(root) {
+		var obs struct {
+			Vaults map[string]struct {
+				Path string `json:"path"`
+				Open bool   `json:"open"`
+			} `json:"vaults"`
 		}
-	}
-	if pick == "" {
+		readJSON(obsidianFile(), &obs)
+		pick := ""
 		for _, v := range obs.Vaults {
-			if v.Path != "" {
+			if v.Open && v.Path != "" {
 				pick = v.Path
 				break
 			}
 		}
+		if pick == "" {
+			for _, v := range obs.Vaults {
+				if v.Path != "" {
+					pick = v.Path
+					break
+				}
+			}
+		}
+		if pick != "" {
+			root = filepath.Join(pick, "Colmeia")
+		}
 	}
-	if pick != "" {
-		return filepath.Join(pick, "Colmeia")
+	saveRootConfig(root)
+	return abs(root)
+}
+
+// hasNotes: já existe algum .md dentro da pasta (inclusive nas subpastas de workspace).
+func hasNotes(dir string) bool {
+	found := false
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if strings.EqualFold(d.Name(), "_deleted") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if strings.EqualFold(filepath.Ext(d.Name()), ".md") {
+			found = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
+// saveRootConfig grava a escolha da pasta na primeira vez, preservando outras chaves.
+func saveRootConfig(root string) {
+	m := map[string]any{}
+	if b, err := os.ReadFile(configFile()); err == nil {
+		_ = json.Unmarshal(b, &m)
 	}
-	return fallbackRoot()
+	m["root"] = root
+	b, _ := json.MarshalIndent(m, "", "  ")
+	_ = writeAtomic(configFile(), b)
 }
 
 // NoteDir: diretório das notas do workspace, criado se faltar.

@@ -77,11 +77,17 @@ export default function UsageMeter() {
   if (!cur) {
     return (
       <div className="usage" ref={root}>
-        <span className="chip usage-chip chip-placeholder" title="Uso do agente de IA" aria-hidden="true">
+        <button
+          type="button"
+          className="chip usage-chip chip-placeholder usage-retry"
+          title="Uso do agente de IA (clique para tentar de novo)"
+          aria-label="Uso do agente de IA (tentar de novo)"
+          onClick={() => void refresh()}
+        >
           <ProviderIcon id="shell" size={16} />
           <span className="chip-bar"><i /></span>
           <span className="chip-val off">…</span>
-        </span>
+        </button>
       </div>
     )
   }

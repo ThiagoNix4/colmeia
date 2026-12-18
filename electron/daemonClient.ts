@@ -76,13 +76,15 @@ export class DaemonClient {
         s.setEncoding('utf8')
         s.on('data', (d: string) => this.onData(d))
         s.on('error', () => {})
-        s.on('close', () => this.onClose_())
+        s.on('close', () => this.onClose_(s))
         resolve(s)
       })
     })
   }
 
-  private onClose_() {
+  private onClose_(sock: net.Socket) {
+    // Um socket antigo fechando atrasado não pode derrubar a conexão nova.
+    if (this.sock && this.sock !== sock) return
     this.sock = null
     this.attached = false
     for (const [, p] of this.pending) {
@@ -131,7 +133,13 @@ export class DaemonClient {
         reject(new Error(`daemon: timeout em ${cmd}`))
       }, timeoutMs)
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer })
-      s.write(JSON.stringify({ id, cmd, args }) + '\n')
+      try {
+        s.write(JSON.stringify({ id, cmd, args }) + '\n')
+      } catch (e) {
+        clearTimeout(timer)
+        this.pending.delete(id)
+        reject(e instanceof Error ? e : new Error(String(e)))
+      }
     })
   }
 

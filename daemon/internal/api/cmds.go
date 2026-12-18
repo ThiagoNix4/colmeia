@@ -540,7 +540,7 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		}
 		s.titleMu.Lock() // reserva o título até o card existir
 		title = s.uniqueTitle(t, title)
-		_, info, err := t.Ensure(s.buildSpawn(spawnIn{ID: id, Preset: presetID, Title: title, Cwd: cwd, Cols: 110, Rows: 32, Model: model}))
+		_, info, err := t.Ensure(s.buildSpawn(spawnIn{ID: id, Preset: presetID, Title: title, Cwd: cwd, Cols: 110, Rows: 32, Model: model, NewCard: true}))
 		s.titleMu.Unlock()
 		if err != nil {
 			return nil, err

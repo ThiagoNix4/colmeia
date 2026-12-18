@@ -343,8 +343,12 @@ function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCreateWorkspace, o
   const cwd = useStore((s) => s.cwd)
 
   const pickDir = async () => {
-    const dir = await window.canvas.app.pickDir(cwd)
-    if (dir) useStore.getState().set({ cwd: dir })
+    try {
+      const dir = await window.canvas.app.pickDir(cwd)
+      if (dir) useStore.getState().set({ cwd: dir })
+    } catch (err) {
+      toast.erro(`Não consegui abrir o seletor de pasta: ${errorText(err)}`)
+    }
   }
 
   return (

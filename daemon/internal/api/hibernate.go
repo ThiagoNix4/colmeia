@@ -29,26 +29,39 @@ func under(root, p string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
-// resolveCwd: cwd do card (se existe; só cria se estiver dentro da raiz) → raiz do workspace → $HOME.
-// Nunca cria a raiz (typo geraria pastas lixo).
-func (s *Server) resolveCwd(cwd string) string {
-	return resolveCwdIn(cwd, s.root())
+// resolveCwd: cwd do card existente (se existe, vale mesmo fora da raiz atual) ou, em card novo,
+// só dentro da raiz do workspace (senão a raiz) → raiz → $HOME. Nunca cria a raiz.
+func (s *Server) resolveCwd(cwd string, newCard bool) string {
+	return resolveCwdIn(cwd, s.root(), newCard)
 }
 
-func resolveCwdIn(cwd, root string) string {
-	if cwd != "" {
-		if isDir(cwd) {
-			return cwd
-		}
-		if root != "" && isDir(root) && under(root, cwd) && os.MkdirAll(cwd, 0o755) == nil {
-			return cwd
-		}
-	}
+func resolveCwdIn(cwd, root string, newCard bool) string {
 	if root != "" {
 		if isDir(root) {
+			if newCard {
+				if cwd != "" && under(root, cwd) {
+					if isDir(cwd) {
+						return cwd
+					}
+					if os.MkdirAll(cwd, 0o755) == nil {
+						return cwd
+					}
+				}
+				return root // card novo: sem cwd ou fora da raiz cai na raiz (ex.: pasta do card pai)
+			}
+			// card existente: mantém a pasta salva dele se ela existir
+			if cwd != "" && isDir(cwd) {
+				return cwd
+			}
+			if cwd != "" && under(root, cwd) && os.MkdirAll(cwd, 0o755) == nil {
+				return cwd
+			}
 			return root
 		}
 		log.Printf("raiz do workspace inexistente (%s): usando HOME", root)
+	}
+	if cwd != "" && isDir(cwd) {
+		return cwd
 	}
 	home, _ := os.UserHomeDir()
 	return home
@@ -83,7 +96,7 @@ func (s *Server) wsRootCmd(from, cmd string, a Args) (any, error) {
 		s.broadcastUI(Args{"ev": "ws.changed", "root": p})
 	}
 	r := s.root()
-	return Args{"root": r, "effective": s.resolveCwd(""), "exists": r == "" || isDir(r)}, nil
+	return Args{"root": r, "effective": s.resolveCwd("", false), "exists": r == "" || isDir(r)}, nil
 }
 
 // ---- hibernação ----

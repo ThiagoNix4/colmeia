@@ -5,7 +5,7 @@ import { askConfirm } from './confirm'
 // O card montado (TerminalNode/NoteNode) registra os próprios handlers (renomear inline, reiniciar com
 // reset do xterm, fechar com animação); sem ele (fora da tela) cai no caminho direto pelo store/IPC.
 
-type Handlers = { rename?: () => void; restart?: () => void; remove?: () => void }
+type Handlers = { rename?: () => void; restart?: () => void | Promise<void>; remove?: () => void }
 const handlers = new Map<string, Handlers>()
 
 export function registerCard(id: string, h: Handlers) {
@@ -34,12 +34,38 @@ export async function restartCard(id: string) {
   const h = handlers.get(id)
   if (h?.restart) return h.restart()
   await window.canvas.pty.restart(id)
-  useStore.getState().patchCard(id, { status: 'running', exitCode: null })
+  const st = useStore.getState()
+  st.patchCard(id, { status: 'running', exitCode: null })
+  st.clearKeyStale(id)
+  st.setChatWorking(id, false)
+  st.setChatWaiting(id, null)
+  st.setWaking(id, false)
 }
 
 export async function wakeCard(id: string) {
-  const res = await window.canvas.pty.wake(id)
-  if (res) useStore.getState().patchCard(id, { status: res.info.alive ? 'running' : 'exited', exitCode: res.info.exitCode })
+  const st = useStore.getState()
+  st.setWaking(id, true)
+  try {
+    const res = await window.canvas.pty.wake(id)
+    if (res) {
+      st.patchCard(id, { status: res.info.alive ? 'running' : 'exited', exitCode: res.info.exitCode })
+      st.clearKeyStale(id)
+    }
+    return res
+  } finally {
+    st.setWaking(id, false)
+  }
+}
+
+export async function hibernateCard(id: string) {
+  const res = await window.canvas.pty.hibernate(id)
+  const st = useStore.getState()
+  if (res?.hibernated) st.patchCard(id, { status: 'hibernated' })
+  st.clearKeyStale(id)
+  st.setChatWorking(id, false)
+  st.setChatWaiting(id, null)
+  st.setWaking(id, false)
+  return res
 }
 
 /** Fecha o card (mata o terminal). A confirmação é de quem chama. */

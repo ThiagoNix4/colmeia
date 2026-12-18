@@ -18,26 +18,44 @@ func TestResolveCwdOrder(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	root, other := t.TempDir(), t.TempDir()
-	if got := resolveCwdIn(other, root); got != other {
-		t.Fatalf("card cwd: %s", got)
+	if got := resolveCwdIn(other, root, true); got != root {
+		t.Fatalf("card novo com cwd fora da raiz deve cair na raiz do workspace: %s", got)
 	}
-	if got := resolveCwdIn("", root); got != root {
+	if got := resolveCwdIn(other, root, false); got != other {
+		t.Fatalf("card existente fora da raiz mantém a pasta salva: %s", got)
+	}
+	if got := resolveCwdIn("", root, true); got != root {
 		t.Fatalf("raiz: %s", got)
 	}
 	sub := filepath.Join(root, "novo")
-	if got := resolveCwdIn(sub, root); got != sub || !isDir(sub) {
+	if got := resolveCwdIn(sub, root, true); got != sub || !isDir(sub) {
 		t.Fatalf("sub da raiz deve ser criado: %s", got)
 	}
 	out := filepath.Join(other, "x", "y") // fora da raiz: não cria
-	if got := resolveCwdIn(out, root); got != root || isDir(out) {
+	if got := resolveCwdIn(out, root, true); got != root || isDir(out) {
 		t.Fatalf("fora da raiz: %s", got)
 	}
+	if got := resolveCwdIn(out, root, false); got != root || isDir(out) {
+		t.Fatalf("existente com pasta fora da raiz inexistente cai na raiz: %s", got)
+	}
 	missing := filepath.Join(t.TempDir(), "naoexiste")
-	if got := resolveCwdIn("", missing); got != home {
+	if got := resolveCwdIn("", missing, true); got != home {
 		t.Fatalf("raiz inexistente → HOME, got %s", got)
 	}
 	if _, err := os.Stat(missing); err == nil {
 		t.Fatal("raiz não pode ser criada")
+	}
+	// Sem raiz definida (workspace legado), respeita o cwd existente do card.
+	if got := resolveCwdIn(other, "", false); got != other {
+		t.Fatalf("sem raiz: cwd existente vale, got %s", got)
+	}
+	// Subpasta da raiz continua valendo.
+	inside := filepath.Join(root, "sub")
+	if err := os.MkdirAll(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveCwdIn(inside, root, true); got != inside {
+		t.Fatalf("subpasta da raiz: got %s want %s", got, inside)
 	}
 }
 

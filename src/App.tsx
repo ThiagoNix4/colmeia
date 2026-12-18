@@ -23,13 +23,13 @@ import { deleteCard, startCanvasRename } from './cardActions'
 import ConfirmHost from './components/ConfirmHost'
 import Toasts from './components/Toasts'
 import { useChatMonitor } from './useChatMonitor'
-import { CopyPlus, Link, Pencil, Plus, RotateCw, Trash2, X } from './components/icons'
+import { AlertTriangle, CopyPlus, Link, Loader2, Pencil, Plus, RotateCw, Trash2, X } from './components/icons'
 import { askConfirm } from './confirm'
 import { toast } from './toast'
 import { useMenuNav } from './components/menuNav'
 import ShortcutsPanel from './components/ShortcutsPanel'
-import { shouldIgnoreShortcut } from './keyGuards'
-import { CARD_H, CARD_W, NOTE_H, NOTE_W, edgeMode, notesApi, toWorkspace, uniqueTitle, useStore, type CanvasNode, type CardNode, type NoteCard, type NoteNode as NoteNodeModel } from './store'
+import { isInsideXterm, isMenuOrDialogOpen, shouldIgnoreShortcut } from './keyGuards'
+import { CARD_H, CARD_W, NOTE_H, NOTE_W, cleanCardTitle, edgeMode, notesApi, toWorkspace, uniqueTitle, useStore, type CanvasNode, type CardNode, type NoteCard, type NoteNode as NoteNodeModel } from './store'
 import type { CanvasEvent, Preset, Workspace } from '../electron/types'
 
 const nodeTypes = { terminal: TerminalNode, note: NoteNode }
@@ -168,15 +168,16 @@ function EdgeMenu({ id, x, y, onClose }: { id: string; x: number; y: number; onC
     if (!r) return
     setPos({ left: Math.max(8, Math.min(x, window.innerWidth - r.width - 8)), top: Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) })
   }, [x, y])
-  const st = useStore.getState()
-  const edge = st.edges.find((e) => e.id === id)
+  const edge = useStore((s) => s.edges.find((e) => e.id === id))
+  const nodes = useStore((s) => s.nodes)
   if (!edge) return null
   const mode = edgeMode(edge)
-  const bothTerm = ['source', 'target'].every((k) => st.nodes.find((n) => n.id === edge[k as 'source' | 'target'])?.type === 'terminal')
+  const bothTerm = ['source', 'target'].every((k) => nodes.find((n) => n.id === edge[k as 'source' | 'target'])?.type === 'terminal')
   const act = (fn: () => void) => () => {
     fn()
     onClose()
   }
+  const st = useStore.getState()
   return (
     <div
       className="edge-menu"
@@ -274,9 +275,14 @@ export default function App() {
   const openShortcuts = useCallback(() => setShortcutsOpen(true), [])
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), [])
   const [bootError, setBootError] = useState('')
+  const conn = useStore((s) => s.conn)
+  const loadSeq = useRef(0)
+  const wsOp = useRef(0)
   const rf = useReactFlow()
   const rfRef = useRef(rf)
   rfRef.current = rf
+  const openTermTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(openTermTimer.current), [])
 
   /** Posição livre perto do centro da tela (ou ao lado de outro card), sem sobrepor cards. */
   /** Posição sugerida pelo daemon, se estiver livre. */
@@ -372,29 +378,35 @@ export default function App() {
   )
 
   const loadWorkspace = useCallback(async (name?: string) => {
+    const seq = ++loadSeq.current
     const [ws, list, presets] = await Promise.all([
       window.canvas.ws.load(name),
       window.canvas.ws.list(),
       window.canvas.presets.get()
     ])
+    if (seq !== loadSeq.current) return false
     // As notas vêm do índice próprio do main (mesmo store que o CLI e o Obsidian usam)
     const notes =
       (await notesApi()?.list(ws.name).catch((err) => {
         toast.erro(`Não consegui carregar as notas: ${ipcError(err).message}`)
         return []
       })) ?? []
+    if (seq !== loadSeq.current) return false
+    const renamed: { id: string; title: string }[] = []
     const nodes: CanvasNode[] = [
-      ...ws.cards.map(
-        (c): CardNode => ({
+      ...ws.cards.map((c): CardNode => {
+        const title = cleanCardTitle(c.title, c.id)
+        if (title !== c.title) renamed.push({ id: c.id, title })
+        return {
           id: c.id,
           type: 'terminal',
           position: { x: c.x, y: c.y },
           width: c.width,
           height: c.height,
           dragHandle: '.card-header',
-          data: { preset: c.preset, title: c.title, cwd: c.cwd, ...(c.noHibernate ? { noHibernate: true } : {}), ...(c.model ? { model: c.model } : {}), status: 'starting', exitCode: null }
-        })
-      ),
+          data: { preset: c.preset, title, cwd: c.cwd, ...(c.noHibernate ? { noHibernate: true } : {}), ...(c.model ? { model: c.model } : {}), status: 'starting', exitCode: null }
+        }
+      }),
       ...notes.map(
         (n): NoteNodeModel => ({
           id: n.id,
@@ -407,6 +419,7 @@ export default function App() {
         })
       )
     ]
+    if (seq !== loadSeq.current) return false
     useStore.getState().set({
       ready: true,
       workspace: ws.name,
@@ -426,12 +439,16 @@ export default function App() {
           data: { mode: e.mode ?? 'control' }
         }))
     })
+    // títulos antigos com sufixo de id ("Gerente 77fd"): atualiza o daemon também
+    for (const r of renamed) window.canvas.pty.setMeta(r.id, { title: r.title })
     // trocou de espaço de trabalho: esquece chat/rascunhos/não lidas de quem não está mais aqui
     useStore.getState().pruneChat(new Set(nodes.map((n) => n.id)))
     requestAnimationFrame(() => {
+      if (seq !== loadSeq.current) return
       if (ws.viewport) rfRef.current.setViewport(ws.viewport)
       else if (nodes.length) rfRef.current.fitView({ padding: 0.2, minZoom: 0.4, maxZoom: 1 })
     })
+    return true
   }, [])
 
   // Carga inicial
@@ -492,6 +509,20 @@ export default function App() {
     }
   }, [])
 
+  // Conexão com o daemon: estado inicial + eventos de reconexão
+  useEffect(() => {
+    let live = true
+    window.canvas.app
+      .connection()
+      .then((s) => live && useStore.getState().setConn(s))
+      .catch(() => {})
+    const off = window.canvas.app.onConnection((s) => useStore.getState().setConn(s))
+    return () => {
+      live = false
+      off()
+    }
+  }, [])
+
   // Pasta do projeto alterada pela CLI (colmeia workspace root <path>)
   useEffect(
     () =>
@@ -500,6 +531,21 @@ export default function App() {
       }),
     []
   )
+
+  // Menus (ex.: duplicar agente) pedem para trazer um card novo para a área visível
+  useEffect(() => {
+    const onReveal = (e: Event) => {
+      const id = (e as CustomEvent<{ id?: string }>).detail?.id
+      if (!id) return
+      const n = useStore.getState().nodes.find((x) => x.id === id)
+      if (!n) return
+      const w = n.width ?? n.measured?.width ?? (n.type === 'note' ? NOTE_W : CARD_W)
+      const h = n.height ?? n.measured?.height ?? (n.type === 'note' ? NOTE_H : CARD_H)
+      reveal(n.position, w, h)
+    }
+    window.addEventListener('colmeia:reveal-node', onReveal)
+    return () => window.removeEventListener('colmeia:reveal-node', onReveal)
+  }, [reveal])
 
   // Sincroniza os pares de links com o main (permissões da CLI).
   useEffect(() => {
@@ -621,7 +667,8 @@ export default function App() {
       st.set({ nodes: st.nodes.map((n) => (n.selected === (n.id === id) ? n : { ...n, selected: n.id === id })) })
       st.setViewMode('canvas')
       // espera o canvas voltar a ter tamanho antes de centralizar
-      setTimeout(() => handleEvent({ type: 'focusCard', id }), 80)
+      clearTimeout(openTermTimer.current)
+      openTermTimer.current = setTimeout(() => handleEvent({ type: 'focusCard', id }), 80)
     },
     [handleEvent]
   )
@@ -632,9 +679,11 @@ export default function App() {
       const preset = st.presets.find((p) => p.id === presetId)
       try {
         const id = await window.canvas.app.newId()
-        const titles = useStore.getState().nodes.map((n) => n.data.title)
+        const cur = useStore.getState()
+        if (!cur.ready) return
+        const titles = cur.nodes.map((n) => n.data.title)
         const pos = freeSpot()
-        st.addCard({ id, preset: presetId, title: uniqueTitle(preset?.label ?? presetId, titles), cwd: '' }, pos)
+        cur.addCard({ id, preset: presetId, title: uniqueTitle(preset?.label ?? presetId, titles), cwd: cur.cwd }, pos)
         reveal(pos)
       } catch (err) {
         toast.erro(`Não consegui criar o agente: ${ipcError(err).message}`)
@@ -701,20 +750,26 @@ export default function App() {
     async (name: string) => {
       const s = useStore.getState()
       if (name === s.workspace) return
+      const op = ++wsOp.current
       clearTimeout(saveTimer.current)
       window.canvas.ws.save(toWorkspace(s, rfRef.current.getViewport()))
       // detach: sessões persistentes sobrevivem
       window.canvas.pty.detachAll()
       useStore.getState().set({ ready: false, nodes: [], edges: [] })
+      setBootError('')
       try {
         await loadWorkspace(name)
       } catch (err) {
+        if (op !== wsOp.current) return
         // falhou: volta ao workspace anterior
         console.error(err)
         toast.erro(`Falha ao abrir "${name}": ${ipcError(err).message}`)
-        await loadWorkspace(s.workspace).catch((e2) =>
+        try {
+          await loadWorkspace(s.workspace)
+        } catch (e2) {
+          if (op === wsOp.current) setBootError(ipcError(e2).message || 'Erro desconhecido')
           toast.erro(`Não consegui voltar para "${s.workspace}": ${ipcError(e2).message}`)
-        )
+        }
       }
     },
     [loadWorkspace]
@@ -785,25 +840,33 @@ export default function App() {
   )
   const deleteInner = useCallback(
     async (name: string, current: string) => {
+      const op = ++wsOp.current
       await window.canvas.ws.remove(name).catch((e) => {
         throw ipcError(e)
       })
+      if (op !== wsOp.current) return
       const list = await window.canvas.ws.list()
+      if (op !== wsOp.current) return
       if (name !== current) {
         useStore.getState().set({ workspaces: list })
         return
       }
       window.canvas.pty.killAll()
       useStore.getState().set({ ready: false, nodes: [], edges: [] })
+      setBootError('')
       try {
         await loadWorkspace(list.find((w) => w !== name) ?? 'default')
       } catch (err) {
+        if (op !== wsOp.current) return
         toast.erro(`Falha ao abrir o espaço de trabalho: ${ipcError(err).message}`)
-        await loadWorkspace('default').catch((e2) =>
+        try {
+          await loadWorkspace('default')
+        } catch (e2) {
+          if (op === wsOp.current) setBootError(ipcError(e2).message || 'Erro desconhecido')
           toast.erro(`Não consegui abrir "default": ${ipcError(e2).message}`)
-        )
+        }
       }
-      await refreshWorkspaces()
+      if (op === wsOp.current) await refreshWorkspaces()
     },
     [loadWorkspace, refreshWorkspaces]
   )
@@ -842,13 +905,16 @@ export default function App() {
       if (e.defaultPrevented) return
       const mod = e.ctrlKey || e.metaKey
       if (mod && !e.shiftKey && !e.altKey && (e.key === '1' || e.key === '2' || e.key === 'k' || e.key === 'K')) {
-        if (shouldIgnoreShortcut(e)) return
+        if (isMenuOrDialogOpen()) return
         const st = useStore.getState()
         if (e.key === '1' || e.key === '2') {
+          // Ctrl+1/2 são globais: funcionam mesmo com o terminal focado (o xterm não recebe)
           e.preventDefault()
           e.stopPropagation()
           st.setViewMode(e.key === '1' ? 'canvas' : 'chat')
         } else if (st.viewMode === 'chat') {
+          // Ctrl+K só no Modo Chat (no terminal é "apagar linha"); no chat funciona até digitando a mensagem
+          if (isInsideXterm(e.target)) return
           e.preventDefault()
           e.stopPropagation()
           window.dispatchEvent(new CustomEvent('colmeia:focus-filter'))
@@ -877,6 +943,30 @@ export default function App() {
         onDeleteWorkspace={deleteWorkspace}
         onShowShortcuts={openShortcuts}
       />
+      {conn.state !== 'online' && (
+        <div className={`conn-banner ${conn.state}`} role={conn.state === 'failed' ? 'alert' : 'status'}>
+          {conn.state === 'reconnecting' ? (
+            <>
+              <Loader2 size={15} className="spin" aria-hidden="true" />
+              <span>Reconectando ao daemon…</span>
+            </>
+          ) : (
+            <>
+              <AlertTriangle size={15} aria-hidden="true" />
+              <span>Sem conexão com o daemon{conn.error ? `: ${conn.error}` : ''}</span>
+              <button
+                className="primary conn-retry"
+                onClick={() => {
+                  useStore.getState().setConn({ state: 'reconnecting' })
+                  void window.canvas.app.retryConnection().catch(() => {})
+                }}
+              >
+                Tentar de novo
+              </button>
+            </>
+          )}
+        </div>
+      )}
       <div className={`canvas${viewMode === 'chat' ? ' chat-on' : ''}`}>
         {ready && (
           <FlowCanvas

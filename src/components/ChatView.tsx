@@ -1,9 +1,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { TranscriptBlock } from '../../electron/types'
-import { STATUS_LABEL, useAgentStatus, useStore } from '../store'
+import { STATUS_LABEL, keyNoticeText, useAgentStatus, useStore } from '../store'
 import { useTranscript, type ChatEntry } from '../useTranscript'
-import { ChevronDown, ChevronUp, Ellipsis, MessagesSquare, Plus, Search, Send, SquareTerminal, X } from './icons'
+import { AlertTriangle, ChevronDown, ChevronUp, Ellipsis, Loader2, MessagesSquare, Plus, Search, Send, SquareTerminal, X } from './icons'
 import { AgentAvatar, UserAvatar } from './AgentAvatar'
 import Markdown from './Markdown'
 import ChatSidebar from './ChatSidebar'
@@ -188,6 +188,7 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
   const items = useMemo(() => toItems(entries), [entries])
   const status = useAgentStatus(id)
   const waitInfo = useStore((s) => s.chatWaiting[id])
+  const keyNotice = useStore((s) => s.keyStale[id])
   const text = useStore((s) => s.chatDrafts[id] ?? '')
   const setText = (v: string) => useStore.getState().setDraft(id, v)
 
@@ -202,6 +203,7 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
   const [findOpen, setFindOpen] = useState(false)
   const [findQuery, setFindQuery] = useState('')
   const [findIdx, setFindIdx] = useState(0)
+  const [restartingId, setRestartingId] = useState<string | null>(null)
   const findInput = useRef<HTMLInputElement>(null)
   const awaitNew = useRef<Set<string> | null>(null)
   const awaitNewTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -209,6 +211,10 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
   const [picked, setPicked] = useState<Record<string, { id: string; base: string }>>({})
   const scroller = useRef<HTMLDivElement>(null)
   const taRef = useRef<HTMLTextAreaElement>(null)
+  const wakeTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const noticeTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const termNoticeTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const renameTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const stick = useRef(true)
   const anchor = useRef<{ h: number; t: number } | null>(null)
   const [atBottom, setAtBottom] = useState(true)
@@ -223,6 +229,16 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
     return () => {
       for (const u of m.values()) URL.revokeObjectURL(u)
       m.clear()
+    }
+  }, [])
+  useEffect(() => {
+    const timers = wakeTimers.current
+    return () => {
+      for (const t of timers.values()) clearTimeout(t)
+      timers.clear()
+      clearTimeout(noticeTimer.current)
+      clearTimeout(termNoticeTimer.current)
+      clearTimeout(renameTimer.current)
     }
   }, [])
 
@@ -312,7 +328,8 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
 
   const say = useCallback((m: string) => {
     setNotice(m)
-    window.setTimeout(() => setNotice((t) => (t === m ? '' : t)), 3500)
+    clearTimeout(noticeTimer.current)
+    noticeTimer.current = setTimeout(() => setNotice((t) => (t === m ? '' : t)), 3500)
   }, [])
 
   const onScroll = () => {
@@ -338,6 +355,7 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
   useEffect(() => {
     setTermText('')
     setTermNotice('')
+    setNotice('')
   }, [id])
   // novas mensagens: acompanha o fim, a menos que o usuário tenha subido (ou tenha carregado mensagens antigas)
   useLayoutEffect(() => {
@@ -390,7 +408,10 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
     setRenaming((r) => (r?.id === cid ? null : r))
     if (value !== null) renameCard(cid, value)
   }
-  const startRename = (cid: string, where: 'sidebar' | 'header') => setTimeout(() => setRenaming({ id: cid, where }), 0)
+  const startRename = (cid: string, where: 'sidebar' | 'header') => {
+    clearTimeout(renameTimer.current)
+    renameTimer.current = setTimeout(() => setRenaming({ id: cid, where }), 0)
+  }
 
   // F2 renomeia o agente aberto; Delete pergunta se quer excluir
   useEffect(() => {
@@ -411,6 +432,7 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
   }, [id])
 
   const exited = status === 'exited'
+  const restarting = restartingId === id
   const working = isClaude && status === 'working'
   const waiting = isClaude && status === 'waiting'
   const hibernated = status === 'hibernated'
@@ -443,8 +465,25 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
       return { ok: false, error: errorText(err) }
     }
   }
+  /** Marca "acordando…" e desiste depois de 20 s se o agente continuar dormindo (wake falhou). */
+  const startWaking = (cid: string) => {
+    useStore.getState().setWaking(cid, true)
+    const prev = wakeTimers.current.get(cid)
+    if (prev) clearTimeout(prev)
+    wakeTimers.current.set(
+      cid,
+      setTimeout(() => {
+        wakeTimers.current.delete(cid)
+        const st = useStore.getState()
+        if (!st.chatWaking[cid]) return
+        st.setWaking(cid, false)
+        if (st.chatLive[cid]?.hibernated) toast.erro('Não consegui acordar o agente a tempo. Tente de novo.')
+      }, 20_000)
+    )
+  }
+
   const sendText = async (t: string, retryId?: string) => {
-    if (hibernated) useStore.getState().setWaking(id, true)
+    if (hibernated) startWaking(id)
     const slash = isSlash(t) // /clear, /compact, /model…: comandos, não mensagens
     // esperando sem menu detectado: Esc fecha o que estiver aberto antes do texto
     if (waiting && !waitLock) {
@@ -474,6 +513,18 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
       }
     }
   }
+  const restartAgent = async () => {
+    if (!id || restartingId === id) return
+    const cid = id
+    setRestartingId(cid)
+    try {
+      await restartCard(cid)
+    } catch (err) {
+      toast.erro(`Não consegui reiniciar o agente: ${errorText(err)}`)
+    } finally {
+      setRestartingId((cur) => (cur === cid ? null : cur))
+    }
+  }
   const send = () => {
     const t = text.trim()
     if (!t || !current || composerOff) return
@@ -495,7 +546,8 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
       }
       setTermText('')
       setTermNotice('Mensagem enviada ao terminal')
-      window.setTimeout(() => setTermNotice((m) => (m === 'Mensagem enviada ao terminal' ? '' : m)), 3000)
+      clearTimeout(termNoticeTimer.current)
+      termNoticeTimer.current = setTimeout(() => setTermNotice((m) => (m === 'Mensagem enviada ao terminal' ? '' : m)), 3000)
     } catch (err) {
       toast.erro(`Não consegui enviar a mensagem: ${errorText(err)}`)
     }
@@ -548,10 +600,17 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
 
   const changeModel = async (m: string) => {
     if (!m || !isClaude) return
+    const before = picked[id]
     setPicked((x) => ({ ...x, [id]: { id: m, base: model } }))
-    if (hibernated) useStore.getState().setWaking(id, true)
+    if (hibernated) startWaking(id)
     const res = await deliver(`/model ${m}`)
     if (!res.ok) {
+      setPicked((x) => {
+        const next = { ...x }
+        if (before) next[id] = before
+        else delete next[id]
+        return next
+      })
       useStore.getState().setWaking(id, false)
       toast.erro(`Não consegui trocar o modelo: ${res.error || 'falha desconhecida'}`)
     }
@@ -743,6 +802,18 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
               </div>
             )}
 
+            {keyNotice && (
+              <div className="chat-notice-wrap">
+                <div className="chat-banner key-stale" role="status">
+                  <AlertTriangle size={15} aria-hidden="true" />
+                  <span>{keyNoticeText(keyNotice)}</span>
+                  <button className="primary" disabled={restarting} onClick={() => void restartAgent()}>
+                    {restarting ? <><Loader2 size={14} className="spin" aria-hidden="true" /> Reiniciando…</> : 'Reiniciar'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="chat-scroll" ref={scroller} onScroll={onScroll}>
               <div className="chat-col" role="log" aria-live="polite" aria-relevant="additions" aria-label={`Conversa com ${current.data.title}`}>
                 {!isClaude && (
@@ -873,8 +944,8 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
               {exited && (
                 <div className="chat-banner exited" role="alert">
                   <span>Este agente foi encerrado.</span>
-                  <button className="primary" onClick={() => void restartCard(id)}>
-                    Reiniciar
+                  <button className="primary" disabled={restarting} onClick={() => void restartAgent()}>
+                    {restarting ? <><Loader2 size={14} className="spin" aria-hidden="true" /> Reiniciando…</> : 'Reiniciar'}
                   </button>
                   <button onClick={() => void requestDelete(id)}>Excluir</button>
                 </div>

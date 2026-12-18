@@ -80,6 +80,12 @@ type spawnIn struct {
 	FreshBefore int64 `json:"freshBefore"`
 	// Model: sobrescreve o modelo do preset (claude: --model; opencode: mini -m).
 	Model string `json:"model"`
+	// KeepSession: recuperação de servidor compartilhado mantém o id de sessão já registrado do card.
+	KeepSession bool `json:"-"`
+	// ForceStandalone: religa o card em --standalone (sem servidor compartilhado).
+	ForceStandalone bool `json:"-"`
+	// NewCard: criação de card novo (a pasta precisa ficar dentro da raiz do workspace).
+	NewCard bool `json:"-"`
 }
 
 var (
@@ -131,11 +137,12 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 		}
 	}
 	shell, shellArgs := term.DefaultShell()
-	cwd := s.resolveCwd(in.Cwd) // card → raiz do workspace → $HOME
-	args := shellArgs           // unix: -l; windows: -NoLogo
-	ocPass := ""                // OPENCODE_PASSWORD do servidor compartilhado
-	ocConfig := ""              // OPENCODE_CONFIG_CONTENT do card (modelo + instruções do Colmeia), se for opencode
-	agent := false              // card de agente que retoma a própria conversa (sem replay de histórico cru)
+	cwd := s.resolveCwd(in.Cwd, in.NewCard) // card (novo: dentro da raiz) → raiz do workspace → $HOME
+	args := shellArgs                       // unix: -l; windows: -NoLogo
+	ocPass := ""                            // OPENCODE_PASSWORD do servidor compartilhado
+	ocConfig := ""                          // OPENCODE_CONFIG_CONTENT do card (modelo + instruções do Colmeia), se for opencode
+	isOC := false                           // card do opencode (controla OPENCODE_PASSWORD herdado)
+	agent := false                          // card de agente que retoma a própria conversa (sem replay de histórico cru)
 	restartOnReopen := false
 	if in.Model == "" {
 		s.mu.Lock()
@@ -152,6 +159,7 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 			cmd, agent = c, true
 		}
 		if isOpencodeCmd(cmd) {
+			isOC = true
 			agent = true
 			// TUI de tela cheia: o replay de bytes crus sai quebrado ao reabrir o app. Recria o
 			// processo; com a sessão fixa ele volta na mesma conversa, desenhado do zero.
@@ -162,8 +170,13 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 				rules = "ORCHESTRATOR.md"
 			}
 			cmd, ocConfig = opencodeSetup(cmd, os.Getenv("OPENCODE_CONFIG_CONTENT"), filepath.Join(s.cfg.DocsDir, rules), opencodeHelp())
-			cmd = opencodeSessionArg(cmd, func() string { return opencodeSessionFor(in.ID, cwd) }) // depois do setup; run não aceita --session
-			cmd, ocPass = ocUseShared(cmd, ocConfig)                                               // servidor único por config (fallback: --standalone)
+			// depois do setup; run não aceita --session
+			cmd = opencodeSessionArg(cmd, opencodeSessionPicker(in.ID, cwd, in.KeepSession))
+			if in.ForceStandalone {
+				ocDropRef(in.ID)
+			} else {
+				cmd, ocPass = ocUseShared(cmd, ocConfig, in.ID) // servidor único por config (fallback: --standalone)
+			}
 		}
 		if runtime.GOOS == "windows" {
 			// PowerShell: -NoExit mantém o shell após o comando
@@ -247,8 +260,15 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 			env[k] = v
 		}
 	}
-	if ocPass != "" {
-		env["OPENCODE_PASSWORD"] = ocPass
+	if isOC {
+		for k := range env {
+			if strings.EqualFold(k, "OPENCODE_PASSWORD") {
+				delete(env, k)
+			}
+		}
+		if ocPass != "" {
+			env["OPENCODE_PASSWORD"] = ocPass
+		}
 	}
 	if ocConfig != "" {
 		env["OPENCODE_CONFIG_CONTENT"] = ocConfig

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
-import type { CanvasEvent, LinkEdge, CardInfo, MemReport, NoteCard, Preset, ProviderKeyStatus, ProviderModel, ProviderStatus, SpawnRequest, TranscriptResult, UsageReport, UsageSettings, Workspace } from './types'
+import type { CanvasEvent, LinkEdge, CardInfo, DaemonConnState, MemReport, NoteCard, Preset, ProviderKeyStatus, ProviderModel, ProviderStatus, SpawnRequest, TranscriptResult, UsageReport, UsageSettings, Workspace } from './types'
 
 const on = <A extends unknown[]>(channel: string, cb: (...args: A) => void) => {
   const fn = (_e: IpcRendererEvent, ...args: unknown[]) => cb(...(args as A))
@@ -25,8 +25,12 @@ const api = {
     onExit: (cb: (id: string, code: number) => void) => on('pty:exit', cb),
     onHibernated: (cb: (id: string) => void) => on('pty:hibernated', cb),
     onWoke: (cb: (id: string) => void) => on('pty:woke', cb),
+    /** Card hibernado por ociosidade ou manualmente (libera RAM; a conversa é retomada ao acordar). */
+    hibernate: (id: string): Promise<{ id: string; hibernated: boolean }> => ipcRenderer.invoke('pty:hibernate', id),
     /** Acorda um card hibernado: replay completo (ring + separador). */
     wake: (id: string): Promise<{ replay: string; info: CardInfo } | null> => ipcRenderer.invoke('pty:wake', id),
+    /** Estado do card depois de um replay de reconexão. */
+    onInfo: (cb: (id: string, info: CardInfo) => void) => on('pty:info', cb),
     /** Card focado + visíveis (não hibernam). */
     focus: (id: string, visible: string[]) => ipcRenderer.send('card:focus', id, visible)
   },
@@ -43,6 +47,12 @@ const api = {
       get: (): Promise<{ keep: boolean }> => ipcRenderer.invoke('keepDaemon:get'),
       set: (keep: boolean): Promise<{ keep: boolean }> => ipcRenderer.invoke('keepDaemon:set', keep)
     },
+    /** Estado atual da conexão com o daemon. */
+    connection: (): Promise<DaemonConnState> => ipcRenderer.invoke('daemon:status:get'),
+    /** Avisa quando a conexão cai, volta ou falha de vez. */
+    onConnection: (cb: (s: DaemonConnState) => void) => on('daemon:status', cb),
+    /** Tenta reconectar ao daemon depois de uma falha. */
+    retryConnection: (): Promise<void> => ipcRenderer.invoke('daemon:retry'),
     /** Traz a janela para a frente (clique numa notificação). */
     focusWindow: () => ipcRenderer.send('app:focusWindow'),
     /** Salva uma imagem colada (PNG) em arquivo temporário e devolve o caminho. */

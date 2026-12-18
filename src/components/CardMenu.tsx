@@ -1,9 +1,9 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import { CARD_H, CARD_W, uniqueTitle, useStore } from '../store'
-import { requestDelete, restartCard, wakeCard } from '../cardActions'
+import { agentStatusOf, CARD_H, CARD_W, cleanCardTitle, uniqueTitle, useStore } from '../store'
+import { hibernateCard, requestDelete, restartCard, wakeCard } from '../cardActions'
 import { CLAUDE_MODELS, KIND_LABEL, cardKind } from './chatUtil'
 import { loadProviderModels, modelSwitchUnavailableReason, type ModelOption } from './modelSwitch'
-import { Check, Copy, CopyPlus, Crosshair, Eraser, Link, MessagesSquare, Moon, Pencil, RotateCw, Sparkles, Trash2 } from './icons'
+import { Check, Copy, CopyPlus, Crosshair, Eraser, Link, MessagesSquare, Moon, Pencil, RotateCw, Settings2, Sparkles, Sun, Trash2 } from './icons'
 import { useMenuNav } from './menuNav'
 import { askConfirm } from '../confirm'
 import { toast } from '../toast'
@@ -23,10 +23,13 @@ interface Props {
 function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: Props) {
   const node = useStore((s) => s.nodes.find((n) => n.id === id))
   const presets = useStore((s) => s.presets)
+  const liveStatus = useStore((s) => agentStatusOf(s, id))
   const ref = useRef<HTMLDivElement>(null)
   const preset = node?.type === 'terminal' ? presets.find((p) => p.id === node.data.preset) : undefined
   const kind = cardKind(preset, node?.type === 'terminal' ? node.data.preset : '')
   const isClaude = kind === 'claude'
+  const resumable = kind === 'claude' || kind === 'opencode'
+  const canEditAgent = !!preset && (!preset.builtin || !!preset.configurable)
   const showModelMenu = kind === 'claude' || kind === 'opencode' || kind === 'codex' || kind === 'gemini'
   const [models, setModels] = useState(false)
   const [providerModels, setProviderModels] = useState<ModelOption[]>([])
@@ -73,7 +76,7 @@ function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: Props) {
   }, [x, y, models])
 
   if (!node || node.type !== 'terminal') return null
-  const status = node.data.status
+  const status = liveStatus
   const noHib = !!node.data.noHibernate
   const act = (fn: () => void) => () => {
     onClose()
@@ -87,7 +90,8 @@ function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: Props) {
     try {
       const newId = await window.canvas.app.newId()
       const titles = useStore.getState().nodes.map((x) => x.data.title)
-      const title = uniqueTitle(`${n.data.title} (cópia)`, titles)
+      const base = cleanCardTitle(n.data.title, id)
+      const title = uniqueTitle(`${base} (cópia)`, titles)
       const w = n.width ?? n.measured?.width ?? CARD_W
       const h = n.height ?? n.measured?.height ?? CARD_H
       const nodes = useStore.getState().nodes
@@ -111,6 +115,7 @@ function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: Props) {
         pos,
         { width: w, height: h }
       )
+      window.dispatchEvent(new CustomEvent('colmeia:reveal-node', { detail: { id: newId } }))
     } catch (err) {
       toast.erro(`Não consegui duplicar o agente: ${errorText(err)}`)
     }
@@ -170,6 +175,14 @@ function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: Props) {
       <button role="menuitem" onClick={act(() => setTimeout(onRename, 80))}>
         <Pencil size={14} /> Renomear <kbd>F2</kbd>
       </button>
+      {canEditAgent && (
+        <button
+          role="menuitem"
+          onClick={act(() => window.dispatchEvent(new CustomEvent('colmeia:edit-agent', { detail: { preset: node.data.preset } })))}
+        >
+          <Settings2 size={14} /> Editar agente
+        </button>
+      )}
       <button role="menuitem" onClick={act(openChat)}>
         <MessagesSquare size={14} /> Abrir no chat
       </button>
@@ -200,9 +213,16 @@ function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: Props) {
                     key={m.id}
                     role="menuitem"
                     onClick={act(() => {
-                      void window.canvas.pty.send([id], `/model ${m.id}`).catch((err) => {
-                        toast.erro(`Não consegui trocar o modelo: ${errorText(err)}`)
-                      })
+                      void window.canvas.pty
+                        .send([id], `/model ${m.id}`)
+                        .then((sent) => {
+                          if (!Array.isArray(sent) || !sent.includes(id)) {
+                            toast.erro('Não consegui trocar o modelo: o agente não está disponível.')
+                          }
+                        })
+                        .catch((err) => {
+                          toast.erro(`Não consegui trocar o modelo: ${errorText(err)}`)
+                        })
                     })}
                   >
                     <Check size={13} className={activeModel === m.id ? 'menu-ico-on' : 'menu-ico-off'} />
@@ -237,9 +257,29 @@ function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: Props) {
           <Eraser size={14} /> Limpar conversa
         </button>
       )}
-      {status === 'hibernated' && (
-        <button role="menuitem" onClick={act(() => void wakeCard(id).catch((err) => toast.erro(`Não consegui acordar o agente: ${errorText(err)}`)))}>
-          <Moon size={14} /> Acordar
+      {resumable && (status === 'hibernated' || status === 'waking') && (
+        <button
+          role="menuitem"
+          disabled={status === 'waking'}
+          onClick={act(() => {
+            void wakeCard(id)
+              .then((res) => {
+                if (!res) toast.erro('Não consegui acordar o agente agora.')
+              })
+              .catch((err) => toast.erro(`Não consegui acordar o agente: ${errorText(err)}`))
+          })}
+        >
+          <Sun size={14} /> {status === 'waking' ? 'Acordando…' : 'Acordar'}
+        </button>
+      )}
+      {resumable && (status === 'alive' || status === 'working' || status === 'waiting') && (
+        <button
+          role="menuitem"
+          onClick={act(() => {
+            void hibernateCard(id).catch((err) => toast.erro(`Não consegui hibernar o agente: ${errorText(err)}`))
+          })}
+        >
+          <Moon size={14} /> Hibernar agora
         </button>
       )}
       <button

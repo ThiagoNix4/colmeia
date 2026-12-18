@@ -60,6 +60,7 @@ type Server struct {
 	pendingUI map[string]*pendingReq
 	cardWs    map[string]string    // card → workspace (H2)
 	cardModel map[string]string    // --model do spawn por card (reaplicado em restart/reabrir)
+	newCards  map[string]bool      // ids reservados pela UI ainda sem pty.ensure (criação de card novo)
 	attachAt  map[string]time.Time // último pty.ensure por card (filtro de DA após replay)
 	ridSeq    atomic.Uint64
 
@@ -93,7 +94,7 @@ type conn struct {
 }
 
 func New(cfg Config) *Server {
-	s := &Server{cfg: cfg, pendingUI: map[string]*pendingReq{}, pending: map[string]*chunk{}, cardWs: store.CardWorkspaces(), attachAt: map[string]time.Time{}, cardModel: map[string]string{}, wq: map[string][][]byte{}, done: make(chan struct{})}
+	s := &Server{cfg: cfg, pendingUI: map[string]*pendingReq{}, pending: map[string]*chunk{}, cardWs: store.CardWorkspaces(), attachAt: map[string]time.Time{}, cardModel: map[string]string{}, newCards: map[string]bool{}, wq: map[string][][]byte{}, done: make(chan struct{})}
 	s.presets = store.LoadPresets()
 	ws := store.LoadWorkspace("")
 	s.curWs, s.curCwd = store.WorkspaceName(ws), store.WorkspaceRoot(ws)
@@ -121,6 +122,7 @@ func (s *Server) Start() error {
 	stop := make(chan struct{})
 	s.cancel = func() { cancel(); close(stop) }
 	go s.sweeper(stop)
+	go s.ocWatcher(stop)
 	go s.pump(ch)
 	go func() {
 		for {

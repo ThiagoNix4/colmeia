@@ -137,7 +137,7 @@ function ChatSidebar({
       <div className="chat-side-head">
         <span className="chat-side-ws" title="Espaço de trabalho">
           <LayoutGrid size={14} />
-          {workspace}
+          <span className="chat-side-ws-name">{workspace}</span>
         </span>
         <button className="primary chat-new" onClick={onNew} title="Criar um novo agente">
           <Plus size={14} /> Novo agente

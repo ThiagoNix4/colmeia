@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { addEdge, applyEdgeChanges, applyNodeChanges, type Edge, type EdgeChange, type Node, type NodeChange } from '@xyflow/react'
-import type { LayoutItem, NoteCard, Preset, Workspace, WorkspaceEdge } from '../electron/types'
+import type { DaemonConnState, LayoutItem, NoteCard, Preset, Workspace, WorkspaceEdge } from '../electron/types'
 import { toast } from './toast'
 import { errorText } from './errors'
 import { cardKind } from './components/chatUtil'
@@ -60,6 +60,22 @@ export function uniqueTitle(base: string, taken: string[]): string {
   let out = base
   for (let n = 2; used.has(out.toLowerCase()); n++) out = `${base} ${n}`
   return out
+}
+
+/** Tira o sufixo antigo de id no título ("Gerente 77fd" → "Gerente") quando o sufixo é o começo do id. */
+export function cleanCardTitle(title: string, id: string): string {
+  const m = /^(.*\S)\s+([0-9a-f]{4})$/i.exec(title.trim())
+  if (!m || !id.toLowerCase().startsWith(m[2].toLowerCase())) return title
+  return m[1]
+}
+
+/** Chave de API mudou/foi removida: o card aberto ainda usa a chave antiga até reiniciar. */
+export type KeyStale = { provider: string; label: string; reason: 'removida' | 'alterada' | 'desligada' }
+export function keyNoticeText(k: KeyStale): string {
+  const who = k.label || k.provider
+  if (k.reason === 'alterada') return `A chave de API de ${who} foi alterada. Reinicie o agente para usar a chave nova.`
+  if (k.reason === 'desligada') return `A injeção da chave de API de ${who} foi desligada. Reinicie o agente para parar de usar a chave antiga.`
+  return `A chave de API de ${who} foi removida. Reinicie o agente para parar de usar a chave antiga.`
 }
 
 /** Agente esperando o usuário (pergunta, permissão ou plano), inferido pelo daemon. */
@@ -124,6 +140,14 @@ interface State {
   setWaking: (id: string, on: boolean) => void
   /** Troca de workspace: esquece o estado de chat de quem não está mais aqui. */
   pruneChat: (keep: Set<string>) => void
+  /** Conexão com o daemon (cards e aviso global). */
+  conn: DaemonConnState
+  setConn: (c: DaemonConnState) => void
+  /** Cards que ainda usam chave de API antiga (removida/alterada/desligada). */
+  keyStale: Record<string, KeyStale>
+  markKeyStale: (provider: string, reason: KeyStale['reason']) => void
+  clearKeyStale: (id: string) => void
+  clearKeyStaleReason: (provider: string, reason: KeyStale['reason']) => void
   /** Pedido de excluir agente aguardando confirmação (diálogo do app). */
   deleteAsk: { id: string; title: string } | null
   /** Confirmação genérica (diálogo do app). */
@@ -211,6 +235,45 @@ export const useStore = create<State>((set, get) => ({
   setChatWorking: (id, w) => {
     if (!!get().chatWorking[id] !== w) set({ chatWorking: { ...get().chatWorking, [id]: w } })
   },
+  conn: { state: 'online' },
+  setConn: (c) => set({ conn: c }),
+  keyStale: {},
+  markKeyStale: (provider, reason) => {
+    const st = get()
+    const label = provider === 'claude' ? 'Claude' : provider === 'codex' ? 'Codex' : provider === 'opencode' ? 'opencode' : provider
+    const next = { ...st.keyStale }
+    let changed = false
+    for (const n of st.nodes) {
+      if (n.type !== 'terminal') continue
+      const preset = st.presets.find((p) => p.id === n.data.preset)
+      if (cardKind(preset, n.data.preset) !== provider) continue
+      const lv = st.chatLive[n.id]
+      const alive = lv ? lv.alive && !lv.hibernated : n.data.status === 'running' || n.data.status === 'starting'
+      if (!alive) continue
+      next[n.id] = { provider, label, reason }
+      changed = true
+    }
+    if (changed) set({ keyStale: next })
+  },
+  clearKeyStale: (id) => {
+    const cur = get().keyStale
+    if (!cur[id]) return
+    const next = { ...cur }
+    delete next[id]
+    set({ keyStale: next })
+  },
+  clearKeyStaleReason: (provider, reason) => {
+    const cur = get().keyStale
+    let changed = false
+    const next = { ...cur }
+    for (const id of Object.keys(next)) {
+      if (next[id].provider === provider && next[id].reason === reason) {
+        delete next[id]
+        changed = true
+      }
+    }
+    if (changed) set({ keyStale: next })
+  },
   deleteAsk: null,
   confirmAsk: null,
   chatWaiting: {},
@@ -257,6 +320,7 @@ export const useStore = create<State>((set, get) => ({
   },
   pruneChat: (keep) => {
     for (const k of [...waitGrace.keys()]) if (!keep.has(k)) waitGrace.delete(k)
+    for (const [id, t] of noteTimers) if (!keep.has(id)) (clearTimeout(t), noteTimers.delete(id))
     const f = <T,>(r: Record<string, T>) => Object.fromEntries(Object.entries(r).filter(([k]) => keep.has(k))) as Record<string, T>
     const s = get()
     set({
@@ -267,7 +331,8 @@ export const useStore = create<State>((set, get) => ({
       chatUnread: f(s.chatUnread),
       chatDrafts: f(s.chatDrafts),
       chatPending: f(s.chatPending),
-      chatWaking: f(s.chatWaking)
+      chatWaking: f(s.chatWaking),
+      keyStale: f(s.keyStale)
     })
   },
   ready: false,
@@ -358,7 +423,7 @@ export const useStore = create<State>((set, get) => ({
       width: size?.width || CARD_W,
       height: size?.height || CARD_H,
       dragHandle: '.card-header',
-      data: { preset: card.preset, title: card.title, cwd: card.cwd, ...(card.model ? { model: card.model } : {}), ...(card.noHibernate ? { noHibernate: true } : {}), status: 'starting', exitCode: null }
+      data: { preset: card.preset, title: cleanCardTitle(card.title, card.id), cwd: card.cwd, ...(card.model ? { model: card.model } : {}), ...(card.noHibernate ? { noHibernate: true } : {}), status: 'starting', exitCode: null }
     }
     markFresh(card.id)
     set({ nodes: [...get().nodes.map((n) => ({ ...n, selected: false })), { ...node, selected: true }] })
@@ -383,11 +448,27 @@ export const useStore = create<State>((set, get) => ({
       ?.update(get().workspace, note.id, { x: pos.x, y: pos.y, width, height })
       .catch((err) => toast.erro(`Não consegui salvar a posição da nota: ${errorText(err)}`))
   },
-  removeCard: (id) =>
+  removeCard: (id) => {
+    const st = get()
+    const drop = <T,>(r: Record<string, T>) => {
+      if (!(id in r)) return r
+      const out = { ...r }
+      delete out[id]
+      return out
+    }
     set({
-      nodes: get().nodes.filter((n) => n.id !== id),
-      edges: get().edges.filter((e) => e.source !== id && e.target !== id)
-    }),
+      nodes: st.nodes.filter((n) => n.id !== id),
+      edges: st.edges.filter((e) => e.source !== id && e.target !== id),
+      chatWorking: drop(st.chatWorking),
+      chatWaiting: drop(st.chatWaiting),
+      chatLive: drop(st.chatLive),
+      chatUnread: drop(st.chatUnread),
+      chatDrafts: drop(st.chatDrafts),
+      chatPending: drop(st.chatPending),
+      chatWaking: drop(st.chatWaking),
+      keyStale: drop(st.keyStale)
+    })
+  },
   removeNote: (id) => {
     const pending = noteTimers.get(id)
     if (pending) {
@@ -396,10 +477,17 @@ export const useStore = create<State>((set, get) => ({
     }
     get().removeCard(id)
   },
-  patchCard: (id, patch) =>
-    set({
+  patchCard: (id, patch) => {
+    const next: Partial<State> = {
       nodes: get().nodes.map((n) => (n.id === id && n.type === 'terminal' ? { ...n, data: { ...n.data, ...patch } } : n))
-    }),
+    }
+    if ((patch.status === 'exited' || patch.status === 'hibernated') && get().keyStale[id]) {
+      const ks = { ...get().keyStale }
+      delete ks[id]
+      next.keyStale = ks
+    }
+    set(next)
+  },
   patchNote: (id, patch) => {
     const node = get().nodes.find((n) => n.id === id)
     if (!node || node.type !== 'note') return

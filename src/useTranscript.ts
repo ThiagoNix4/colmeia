@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { TranscriptEntry } from '../electron/types'
 import { agentStatusOf, useStore, type PendingMsg } from './store'
 
@@ -72,7 +72,8 @@ export function useTranscript(id: string | null, active: boolean) {
   const older = useRef({ offset: 0, loaded: false })
   const kickRef = useRef<() => void>(() => {})
 
-  useEffect(() => {
+  // useLayoutEffect: zera a conversa do agente anterior antes do paint (sem piscar na troca)
+  useLayoutEffect(() => {
     realRef.current = []
     setReal([])
     // bolhas pendentes/"Não enviada" ficam no store: voltam ao reabrir este agente

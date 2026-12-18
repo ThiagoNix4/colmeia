@@ -160,6 +160,7 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
   }
 
   const choose = async (provider: string, model: string) => {
+    if (opening !== null) return
     setOpening(model)
     setError('')
     try {
@@ -187,7 +188,7 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
       move(-1)
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      if (highlight) void choose(selected, highlight)
+      if (highlight && opening === null) void choose(selected, highlight)
     }
   }
 

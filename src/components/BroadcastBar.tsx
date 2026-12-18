@@ -1,6 +1,8 @@
-import { memo, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store'
 import { Send } from './icons'
+import { toast } from '../toast'
+import { errorText } from '../errors'
 
 type Target = 'selected' | 'linked' | 'all'
 
@@ -23,13 +25,21 @@ function BroadcastBar() {
     return [...out].join(',')
   })
   const ids = useMemo(() => (key ? key.split(',') : []), [key])
+  const flashTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(flashTimer.current), [])
 
   const send = async () => {
-    if (!text.trim() || !ids.length) return
-    const sent = await window.canvas.pty.send(ids, text)
-    setFlash(`enviado para ${sent.length} card(s)`)
-    setTimeout(() => setFlash(''), 3000)
-    setText('')
+    const t = text.trim()
+    if (!t || !ids.length) return
+    try {
+      const sent = await window.canvas.pty.send(ids, t)
+      setFlash(sent.length ? `enviado para ${sent.length} card(s)` : 'nenhum card disponível')
+      clearTimeout(flashTimer.current)
+      flashTimer.current = setTimeout(() => setFlash(''), 3000)
+      if (sent.length) setText('')
+    } catch (err) {
+      toast.erro(`Não consegui enviar: ${errorText(err)}`)
+    }
   }
 
   return (
@@ -48,11 +58,11 @@ function BroadcastBar() {
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault()
-            send()
+            void send()
           }
         }}
       />
-      <button className="send-btn" disabled={!ids.length || !text.trim()} onClick={send} title="Enviar (Enter)" aria-label="Enviar (Enter)">
+      <button className="send-btn" disabled={!ids.length || !text.trim()} onClick={() => void send()} title="Enviar (Enter)" aria-label="Enviar (Enter)">
         <Send size={15} />
       </button>
       {flash && <span className="flash">{flash}</span>}

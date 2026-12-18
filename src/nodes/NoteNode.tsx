@@ -27,10 +27,60 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
   const mtimeRef = useRef(0)
   const seq = useRef(0)
   const conflictRef = useRef(false)
+  const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const inflight = useRef<{ promise: Promise<{ mtime: number }>; text: string } | null>(null)
+  const copiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const leaveTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const titleRef = useRef(data.title)
   titleRef.current = data.title
   const wsRef = useRef(workspace)
   wsRef.current = workspace
+
+  const isConflictError = (err: unknown) => /conflict/i.test(String((err as { message?: string } | null)?.message ?? err))
+
+  /** Grava o que estiver pendente, esperando o autosave em voo antes (evita conflito falso). */
+  const flushNote = async (): Promise<{ ok: true } | { ok: false; conflict: boolean; error?: string }> => {
+    const api = notesApi()
+    if (!api) return { ok: false, conflict: false, error: 'Notas indisponíveis.' }
+    let base = conflictRef.current ? -1 : mtimeRef.current
+    let text = textRef.current
+    const inf = inflight.current
+    if (inf) {
+      try {
+        const r = await inf.promise
+        mtimeRef.current = r.mtime
+        if (inflight.current?.promise === inf.promise) inflight.current = null
+        if (textRef.current === inf.text) {
+          dirty.current = false
+          return { ok: true }
+        }
+        text = textRef.current
+        base = r.mtime
+      } catch (err) {
+        if (inflight.current?.promise === inf.promise) inflight.current = null
+        if (conflictRef.current || isConflictError(err)) {
+          conflictRef.current = true
+          return { ok: false, conflict: true }
+        }
+        text = textRef.current
+        base = conflictRef.current ? -1 : mtimeRef.current
+      }
+    }
+    if (conflictRef.current) return { ok: false, conflict: true }
+    if (!dirty.current) return { ok: true }
+    try {
+      const r = await api.write(wsRef.current, id, text, base)
+      mtimeRef.current = r.mtime
+      if (textRef.current === text) dirty.current = false
+      return { ok: true }
+    } catch (err) {
+      if (isConflictError(err)) {
+        conflictRef.current = true
+        return { ok: false, conflict: true }
+      }
+      return { ok: false, conflict: false, error: errorText(err) }
+    }
+  }
 
   // O .md no disco é a fonte de verdade (o Obsidian edita o mesmo arquivo)
   useEffect(() => {
@@ -54,51 +104,68 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
   // Autosave com debounce: nada de escrever a cada tecla
   useEffect(() => {
     if (!dirty.current || conflictRef.current) return
-    const timer = setTimeout(() => {
+    clearTimeout(saveTimer.current)
+    saveTimer.current = setTimeout(() => {
+      if (!dirty.current || conflictRef.current) return
+      const api = notesApi()
+      if (!api) return
       const mine = ++seq.current
       const sent = textRef.current
       setSave('saving')
-      notesApi()
-        ?.write(wsRef.current, id, sent, mtimeRef.current)
-        .then((r) => {
-          mtimeRef.current = r.mtime
-          // só marca limpo se nada foi digitado durante a gravação
-          if (mine === seq.current && textRef.current === sent) {
-            dirty.current = false
-            setSave('saved')
-          } else setSave('dirty')
-        })
-        .catch((err) => {
-          if (/conflict/.test(String(err?.message ?? err))) setSave('conflict')
-          else {
-            setSave('dirty')
-            toast.erro(`Não consegui salvar a nota: ${errorText(err)}`)
-          }
-        })
+      const p = api.write(wsRef.current, id, sent, mtimeRef.current)
+      inflight.current = { promise: p, text: sent }
+      p.then((r) => {
+        mtimeRef.current = r.mtime
+        if (inflight.current?.promise === p) inflight.current = null
+        // só marca limpo se nada foi digitado durante a gravação
+        if (mine === seq.current && textRef.current === sent) {
+          dirty.current = false
+          setSave('saved')
+        } else setSave('dirty')
+      }).catch((err) => {
+        if (inflight.current?.promise === p) inflight.current = null
+        if (isConflictError(err)) {
+          conflictRef.current = true
+          setSave('conflict')
+        } else {
+          setSave('dirty')
+          toast.erro(`Não consegui salvar a nota: ${errorText(err)}`)
+        }
+      })
     }, AUTOSAVE_MS)
-    return () => clearTimeout(timer)
+    return () => clearTimeout(saveTimer.current)
   }, [text, id])
 
   // Fechar o card (ou trocar de workspace) antes do debounce não pode perder o texto:
-  // se a gravação falhar (conflito/erro), o texto vai para uma nota nova "<título> (conflito)"
+  // espera o autosave em voo; se a gravação falhar (conflito/erro), o texto vai para uma nota nova "<título> (conflito)"
   useEffect(
     () => () => {
-      if (!dirty.current) return
-      dirty.current = false
+      clearTimeout(saveTimer.current)
+      clearTimeout(copiedTimer.current)
+      clearTimeout(leaveTimer.current)
+      if (!dirty.current && !inflight.current) return
       const api = notesApi()
+      if (!api) return
       const ws = wsRef.current
-      const text = textRef.current
       const title = titleRef.current
-      const base = conflictRef.current ? -1 : mtimeRef.current
       const fork = async () => {
-        const n = await api?.create(ws, `${title} (conflito)`)
-        if (!n) return
-        const cur = await api?.read(ws, n.id)
-        await api?.write(ws, n.id, text, cur?.mtime ?? 0)
+        try {
+          const n = await api.create(ws, `${title} (conflito)`)
+          if (!n) return
+          const cur = await api.read(ws, n.id)
+          await api.write(ws, n.id, textRef.current, cur?.mtime ?? 0)
+        } catch (err) {
+          toast.erro(`Não consegui salvar a nota "${title}" ao fechar: ${errorText(err)}`)
+        }
       }
-      const forkFail = (err: unknown) => toast.erro(`Não consegui salvar a nota "${title}" ao fechar: ${errorText(err)}`)
-      if (base < 0) fork().catch(forkFail)
-      else api?.write(ws, id, text, base).catch(() => fork().catch(forkFail))
+      void (async () => {
+        if (conflictRef.current) {
+          if (dirty.current) await fork()
+          return
+        }
+        const r = await flushNote()
+        if (!r.ok && dirty.current) await fork()
+      })()
     },
     [id]
   )
@@ -197,7 +264,8 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
     try {
       await navigator.clipboard.writeText(data.file)
       setCopied(true)
-      setTimeout(() => setCopied(false), 1200)
+      clearTimeout(copiedTimer.current)
+      copiedTimer.current = setTimeout(() => setCopied(false), 1200)
     } catch (err) {
       toast.erro(`Não consegui copiar o caminho: ${errorText(err)}`)
     }
@@ -205,26 +273,22 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
 
   const close = async () => {
     const api = notesApi()
-    if (dirty.current) {
+    clearTimeout(saveTimer.current)
+    if (dirty.current || inflight.current) {
       // não perde texto: em conflito/erro mantém o card aberto com a UI de conflito
-      const r = conflictRef.current
-        ? undefined
-        : await api?.write(workspace, id, textRef.current, mtimeRef.current).catch((err) => {
-            toast.erro(`Não consegui salvar a nota antes de fechar: ${errorText(err)}`)
-            return undefined
-          })
-      if (!r) {
+      const r = await flushNote()
+      if (!r.ok) {
         conflictRef.current = true
         setSave('conflict')
+        if (!r.conflict && r.error) toast.erro(`Não consegui salvar a nota antes de fechar: ${r.error}`)
         return
       }
-      mtimeRef.current = r.mtime
-      dirty.current = false
     }
     // sai do canvas; o .md continua no vault (deleteFile = false)
     await api?.remove(workspace, id).catch((err) => toast.erro(`Não consegui atualizar o índice de notas: ${errorText(err)}`))
     setLeaving(true)
-    setTimeout(() => removeNote(id), 180)
+    clearTimeout(leaveTimer.current)
+    leaveTimer.current = setTimeout(() => removeNote(id), 180)
   }
 
   // Delete/Backspace com a nota selecionada (App.tsx dispara o evento)
@@ -258,7 +322,13 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
         {save === 'conflict' ? (
           <span className="note-status conflict nodrag">
             conflito —{' '}
-            <a onClick={reload}>recarregar</a> / <a onClick={overwrite}>sobrescrever</a>
+            <button type="button" className="link-inline" onClick={() => void reload()}>
+              recarregar
+            </button>{' '}
+            /{' '}
+            <button type="button" className="link-inline" onClick={() => void overwrite()}>
+              sobrescrever
+            </button>
           </span>
         ) : (
           save !== 'idle' && (
