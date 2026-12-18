@@ -1,8 +1,9 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store'
-import { Send } from './icons'
+import { Send, Square } from './icons'
+import { stopCards } from '../cardActions'
 import { toast } from '../toast'
-import { errorText } from '../errors'
+import { sendErrorText } from '../sendErrors'
 
 type Target = 'selected' | 'linked' | 'all'
 
@@ -32,14 +33,29 @@ function BroadcastBar() {
     const t = text.trim()
     if (!t || !ids.length) return
     try {
-      const sent = await window.canvas.pty.send(ids, t)
-      setFlash(sent.length ? `enviado para ${sent.length} card(s)` : 'nenhum card disponível')
+      const res = await window.canvas.pty.sendDetailed(ids, t)
+      const sent = res.sent ?? []
+      const blocked = res.blocked ?? []
+      const base = sent.length ? `enviado para ${sent.length} ${sent.length === 1 ? 'cartão' : 'cartões'}` : 'nenhum cartão disponível'
+      setFlash(blocked.length ? `${base} · ${blocked.length} bloqueado${blocked.length === 1 ? '' : 's'}` : base)
+      if (blocked.length) {
+        const who = blocked.length === 1 ? '1 cartão não recebeu' : `${blocked.length} cartões não receberam`
+        toast.erro(`${who}: ${sendErrorText(blocked[0].error)}`)
+      }
       clearTimeout(flashTimer.current)
       flashTimer.current = setTimeout(() => setFlash(''), 3000)
       if (sent.length) setText('')
     } catch (err) {
-      toast.erro(`Não consegui enviar: ${errorText(err)}`)
+      toast.erro(`Não consegui enviar: ${sendErrorText(err)}`)
     }
+  }
+
+  const stop = () => {
+    if (!ids.length) return
+    const n = stopCards(ids)
+    setFlash(n ? `pedido de parada enviado para ${n} ${n === 1 ? 'cartão' : 'cartões'}` : 'nenhum cartão rodando entre os destinos')
+    clearTimeout(flashTimer.current)
+    flashTimer.current = setTimeout(() => setFlash(''), 3000)
   }
 
   return (
@@ -49,11 +65,11 @@ function BroadcastBar() {
         <option value="linked">Conectados aos selecionados</option>
         <option value="all">Todos</option>
       </select>
-      <span className="target-count">{ids.length} alvo(s)</span>
+      <span className="target-count">{ids.length} {ids.length === 1 ? 'destino' : 'destinos'}</span>
       <textarea
         rows={1}
         value={text}
-        placeholder="Mensagem para os cards… (Enter envia, Shift+Enter quebra linha)"
+        placeholder="Mensagem para os cartões… (Enter envia, Shift+Enter quebra linha)"
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey) {
@@ -62,7 +78,22 @@ function BroadcastBar() {
           }
         }}
       />
-      <button className="send-btn" disabled={!ids.length || !text.trim()} onClick={() => void send()} title="Enviar (Enter)" aria-label="Enviar (Enter)">
+      <button
+        className="send-btn stop-btn"
+        disabled={!ids.length}
+        onClick={stop}
+        title={!ids.length ? 'Escolha ao menos um destino' : 'Parar os cartões (Esc no Claude/opencode, Ctrl+C nos demais)'}
+        aria-label="Parar os cartões"
+      >
+        <Square size={13} />
+      </button>
+      <button
+        className="send-btn"
+        disabled={!ids.length || !text.trim()}
+        onClick={() => void send()}
+        title={!ids.length ? 'Escolha ao menos um destino' : !text.trim() ? 'Escreva uma mensagem primeiro' : 'Enviar (Enter)'}
+        aria-label="Enviar (Enter)"
+      >
         <Send size={15} />
       </button>
       {flash && <span className="flash">{flash}</span>}

@@ -118,7 +118,11 @@ export class DaemonClient {
       this.pending.delete(msg.id as number)
       clearTimeout(p.timer)
       if (msg.ok) p.resolve(msg.result)
-      else p.reject(new Error(String(msg.error ?? 'erro do daemon')))
+      else {
+        const err = new Error(String(msg.error ?? 'erro do daemon')) as Error & { code?: string }
+        if (typeof msg.code === 'string' && msg.code) err.code = msg.code
+        p.reject(err)
+      }
     }
   }
 
@@ -148,22 +152,31 @@ export class DaemonClient {
     this.call(cmd, args).catch(() => {})
   }
 
-  /** Ping: devolve versão/dirs reportados ('' / undefined se o daemon não informa) ou null se não responde. */
-  private async ping(): Promise<{ version: string; cliDir?: string; docsDir?: string; instance?: string } | null> {
+  /** Ping: só aceita um daemon que informe a instância esperada e uma versão; senão fecha e devolve null. */
+  private async ping(): Promise<{ version: string; cliDir?: string; docsDir?: string; instance: string } | null> {
+    let r: Record<string, unknown> | null = null
     try {
       this.sock = await this.open()
-      const r = await this.call<{ version?: string; cliDir?: string; docsDir?: string; instance?: string } | string | null>('ping', {}, 3000)
-      if (!r || typeof r !== 'object') return { version: '' }
-      return {
-        version: typeof r.version === 'string' ? r.version : '',
-        cliDir: typeof r.cliDir === 'string' ? r.cliDir : undefined,
-        docsDir: typeof r.docsDir === 'string' ? r.docsDir : undefined,
-        instance: typeof r.instance === 'string' ? r.instance : undefined
-      }
+      const res = await this.call<Record<string, unknown> | string | null>('ping', {}, 3000)
+      r = res && typeof res === 'object' ? res : null
     } catch {
       this.sock?.destroy()
       this.sock = null
       return null
+    }
+    const instance = typeof r?.instance === 'string' ? r.instance : ''
+    const version = typeof r?.version === 'string' ? r.version.trim() : ''
+    // falha fechada: sem instância/versão esperadas não é o nosso daemon (não anexa nem manda o segredo)
+    if (instance !== INSTANCE || !version) {
+      this.sock?.destroy()
+      this.sock = null
+      return null
+    }
+    return {
+      version,
+      cliDir: typeof r?.cliDir === 'string' ? r.cliDir : undefined,
+      docsDir: typeof r?.docsDir === 'string' ? r.docsDir : undefined,
+      instance
     }
   }
 
@@ -210,43 +223,43 @@ export class DaemonClient {
   private async connect_(): Promise<void> {
     const running = await this.ping()
     if (running !== null) {
-      // daemon de outra instalação (variante) no mesmo socket: nunca anexa, senão os apps se misturam
-      if (running.instance !== undefined && running.instance !== INSTANCE) {
-        this.sock?.destroy()
-        throw new Error(
-          `o socket ${this.sockPath} pertence à instância "${running.instance}", não a "${INSTANCE}". ` +
-            'Use outro "name" no package.json (ou remova COLMEIA_SOCK_PATH).'
-        )
-      }
-      const expected = running.version ? this.binVersion() : ''
+      // ping só devolve o daemon se a instância bate e veio versão; nada é anexado antes disso
+      const expected = this.binVersion()
       const d = this.expectDirs
       const dirsDiffer = !!d && ((running.cliDir !== undefined && running.cliDir !== d.cli) || (running.docsDir !== undefined && running.docsDir !== d.docs))
-      const verDiffer = !!running.version && !!expected && running.version !== expected
+      const verDiffer = !!expected && running.version !== expected
       // versão ou cli/docs diferentes: descreve os dois lados no mesmo diálogo
       const label = (v: string, cli?: string) => (dirsDiffer ? `${v || '?'}, cli: ${cli ?? '?'}` : v)
-      if ((verDiffer || dirsDiffer) && this.onVersionMismatch && (await this.onVersionMismatch(label(running.version, running.cliDir), label(expected || running.version, d?.cli)))) {
-        let oldPid = 0
-        try {
-          oldPid = parseInt(fs.readFileSync(path.join(configDir(), 'colmeiad.pid'), 'utf8').trim(), 10) || 0
-        } catch {
-          /* sem pidfile */
-        }
-        try {
+      if (verDiffer || dirsDiffer) {
+        if (!this.onVersionMismatch) {
           this.sock?.destroy()
-          execFileSync(this.binPath, ['--stop'], { timeout: 5000, windowsHide: true })
-        } catch {
-          /* segue: se ainda responder, o loop abaixo falha com mensagem clara */
+          this.sock = null
+          throw new Error('o daemon em execução é diferente do instalado')
         }
-        for (let i = 0; i < 30 && process.platform !== 'win32' && fs.existsSync(this.sockPath); i++) await sleep(100)
-        // espera o daemon antigo sair de fato (ele segura o flock do pidfile)
-        for (let i = 0; i < 50 && oldPid > 0; i++) {
+        if (await this.onVersionMismatch(label(running.version, running.cliDir), label(expected || running.version, d?.cli))) {
+          let oldPid = 0
           try {
-            process.kill(oldPid, 0)
+            oldPid = parseInt(fs.readFileSync(path.join(configDir(), 'colmeiad.pid'), 'utf8').trim(), 10) || 0
           } catch {
-            break
+            /* sem pidfile */
           }
-          await sleep(100)
-        }
+          try {
+            this.sock?.destroy()
+            execFileSync(this.binPath, ['--stop'], { timeout: 5000, windowsHide: true })
+          } catch {
+            /* segue: se ainda responder, o loop abaixo falha com mensagem clara */
+          }
+          for (let i = 0; i < 30 && process.platform !== 'win32' && fs.existsSync(this.sockPath); i++) await sleep(100)
+          // espera o daemon antigo sair de fato (ele segura o flock do pidfile)
+          for (let i = 0; i < 50 && oldPid > 0; i++) {
+            try {
+              process.kill(oldPid, 0)
+            } catch {
+              break
+            }
+            await sleep(100)
+          }
+        } else return
       } else return
     }
     if (!this.binPath || !fs.existsSync(this.binPath)) throw new Error(`colmeiad não encontrado: ${this.binPath}`)

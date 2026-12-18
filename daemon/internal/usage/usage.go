@@ -40,6 +40,8 @@ type Provider struct {
 
 type Report struct {
 	Providers []Provider `json:"providers"`
+	// Limite diário salvo do opencode (0/ausente = sem limite).
+	OpencodeDailyLimit int `json:"opencodeDailyLimit,omitempty"`
 }
 
 type Settings struct {
@@ -241,7 +243,8 @@ func GetReport() Report {
 }
 
 func compute() Report {
-	r := Report{Providers: []Provider{claudeProvider(), opencodeProvider(loadSettings())}}
+	st := loadSettings()
+	r := Report{Providers: []Provider{claudeProvider(), opencodeProvider(st)}, OpencodeDailyLimit: st.OpencodeDailyLimit}
 	mu.Lock()
 	cache = &struct {
 		at time.Time

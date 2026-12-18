@@ -18,12 +18,15 @@ var (
 )
 
 // opencodeModels: ids provider/modelo de "opencode models" (cache de 60 s; vazio se não houver opencode).
+// O mutex só protege o cache: o exec (até 15 s) roda fora dele.
 func opencodeModels() []string {
 	ocModelsMu.Lock()
-	defer ocModelsMu.Unlock()
 	if ocModelsList != nil && time.Since(ocModelsAt) < time.Minute {
-		return ocModelsList
+		out := append([]string(nil), ocModelsList...)
+		ocModelsMu.Unlock()
+		return out
 	}
+	ocModelsMu.Unlock()
 	out := []string{}
 	if bin, err := exec.LookPath("opencode"); err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -37,8 +40,10 @@ func opencodeModels() []string {
 			}
 		}
 	}
+	ocModelsMu.Lock()
 	ocModelsList, ocModelsAt = out, time.Now()
-	return out
+	ocModelsMu.Unlock()
+	return append([]string(nil), out...)
 }
 
 // ocCmdModelRe: -m/--model só logo após "opencode" ou "opencode mini".

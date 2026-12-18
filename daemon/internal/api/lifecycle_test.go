@@ -82,6 +82,36 @@ func TestLifecycleKeepDaemonPreventsQuit(t *testing.T) {
 	}
 }
 
+func TestLifecycleSessionKeepDoesNotPersist(t *testing.T) {
+	withGrace(t, 50*time.Millisecond)
+	s, calls := newLifeServer(t)
+	if _, err := s.keepCmd("", "daemon.keep.session", nil); err != nil {
+		t.Fatal(err)
+	}
+	if store.KeepDaemon() {
+		t.Fatal("daemon.keep.session não pode gravar keepDaemon no config.json")
+	}
+	// reabrir uma UI zera o "manter" da sessão anterior
+	s.uis = []*conn{{}}
+	s.uiAttached()
+	s.uis = nil
+	s.uiDetached()
+	waitFor(t, func() bool { return calls.Load() == 1 }, 2*time.Second)
+
+	// nova sessão: escolher "manter rodando" segura o daemon só até a próxima UI anexar
+	s.uis = []*conn{{}}
+	s.uiAttached()
+	if _, err := s.keepCmd("", "daemon.keep.session", nil); err != nil {
+		t.Fatal(err)
+	}
+	s.uis = nil
+	s.uiDetached()
+	time.Sleep(150 * time.Millisecond)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("Quit não deveria ser chamado de novo com daemon.keep.session, chamou %d", got)
+	}
+}
+
 func TestLifecycleNoUIQuitNeverCalled(t *testing.T) {
 	withGrace(t, 50*time.Millisecond)
 	s, calls := newLifeServer(t)

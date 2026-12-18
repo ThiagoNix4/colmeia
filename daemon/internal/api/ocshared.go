@@ -217,7 +217,9 @@ func startOcServer(cfg string) (*ocServer, error) {
 		return nil, fmt.Errorf("opencode não encontrado: %w", err)
 	}
 	rb := make([]byte, 24)
-	_, _ = rand.Read(rb)
+	if _, err := rand.Read(rb); err != nil {
+		return nil, fmt.Errorf("gerar senha do opencode: %w", err)
+	}
 	pass := hex.EncodeToString(rb)
 	c := exec.Command(bin, "serve", "--hostname", "127.0.0.1", "--port", "0")
 	c.Env = append(os.Environ(), "OPENCODE_CONFIG_CONTENT="+cfg, "OPENCODE_PASSWORD="+pass)

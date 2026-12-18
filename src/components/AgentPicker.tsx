@@ -62,6 +62,9 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
   const [highlight, setHighlight] = useState<string | null>(null)
   const filterRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  // contador de requisição: resposta velha (list/refresh) não sobrescreve uma lista mais nova
+  const reqSeq = useRef(0)
+  const appliedSeq = useRef(0)
 
   const [loadErr, setLoadErr] = useState('')
   const [attempt, setAttempt] = useState(0)
@@ -75,8 +78,10 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
       const ok = list.find((p) => p.status === 'ok')
       return ok ? ok.id : list[0]?.id ?? ''
     }
-    const apply = (list: ProviderStatus[]) => {
+    const apply = (list: ProviderStatus[], seq: number) => {
       if (!live || !Array.isArray(list)) return
+      if (seq < appliedSeq.current) return
+      appliedSeq.current = seq
       got = true
       setLoadErr('')
       setProviders(list)
@@ -86,19 +91,22 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
       if (live && !got) setLoadErr(cleanErr(e))
     }
     setLoadErr('')
-    const off = window.canvas.providers.onChange(apply)
+    const off = window.canvas.providers.onChange((list) => apply(list, ++reqSeq.current))
+    const seqList = ++reqSeq.current
     window.canvas.providers
       .list()
-      .then((r) => apply(r.providers))
+      .then((r) => apply(r.providers, seqList))
       .catch(fail)
+    const seqRefresh = ++reqSeq.current
     window.canvas.providers
       .refresh()
-      .then((r) => apply(r.providers))
+      .then((r) => apply(r.providers, seqRefresh))
       .catch(fail)
     return () => {
       live = false
       off()
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attempt])
 
   // modelos do provider selecionado (cache por provider)
@@ -217,6 +225,7 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
         data-id={m.id}
         className={`ap-model${highlight === m.id ? ' on' : ''}`}
         disabled={opening !== null}
+        title={opening !== null && opening !== m.id ? 'Espere o modelo atual abrir' : undefined}
         onClick={() => void choose(selected, m.id)}
         onMouseEnter={() => setHighlight(m.id)}
       >
@@ -272,12 +281,12 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
           ))}
         </div>
         <div className="ap-main">
-          {!providers && !loadErr && <div className="ap-loading">carregando…</div>}
+          {!providers && !loadErr && <div className="ap-loading">Carregando…</div>}
           {!providers && loadErr && (
             <div className="ap-loading">
               Não consegui ler os provedores: {loadErr}
               <button className="ghost" onClick={() => setAttempt((n) => n + 1)}>
-                tentar de novo
+                Tentar de novo
               </button>
             </div>
           )}
@@ -294,7 +303,7 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
                 <>
                   {current.status === 'auth' && (
                     <div className="ap-hint">
-                      faça login no terminal: <code>{LOGIN_HINT[selected]}</code>
+                      Faça login no terminal: <code>{LOGIN_HINT[selected]}</code>
                     </div>
                   )}
                   <div className="ap-search">

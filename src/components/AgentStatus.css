@@ -1,0 +1,58 @@
+/* Estado "esperando você" no card e contador na toolbar (usa as variáveis do app). */
+.card .status.waiting {
+  color: var(--warn);
+  font-weight: 600;
+}
+.card .status.waiting .status-dot {
+  background: var(--warn);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.tb-wait-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--border));
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+  font-weight: 600;
+  font-size: 12px;
+}
+.tb-wait-btn:hover {
+  background: color-mix(in srgb, var(--warn) 22%, transparent);
+  border-color: var(--warn);
+  color: var(--text);
+}
+
+.ws-live-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--gold);
+  background: color-mix(in srgb, var(--gold) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--gold) 40%, transparent);
+}
+
+.agents-link-mgr {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  margin: 0 4px 4px;
+  border: 1px solid color-mix(in srgb, var(--gold) 35%, var(--border));
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--gold) 7%, transparent);
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+.agents-link-mgr input {
+  accent-color: var(--gold);
+}

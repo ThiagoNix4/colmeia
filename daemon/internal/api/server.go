@@ -45,24 +45,26 @@ type Server struct {
 	watch  *notes.Watcher
 	stopUs func()
 
-	titleMu   sync.Mutex // serializa spawn p/ títulos únicos
-	mu        sync.Mutex // estado: ws ativo, presets, UIs, pendentes
-	curWs     string
-	curCwd    string              // raiz do workspace ativo (root, senão cwd legado)
-	focused   map[string]bool     // cards focados/visíveis na UI (não hibernam)
-	focusAt   time.Time           // último card.focus recebido (zero = UI nunca informou)
-	base      map[string]int      // baseline de descendentes por card (sweeper)
-	wq        map[string][][]byte // entrada da UI aguardando o card acordar
-	presets   []store.Preset
-	uis       []*conn
-	uiEver    bool        // pelo menos uma UI anexou desde o start (auto-saída só aí)
-	uiGraceT  *time.Timer // timer de saída após a última UI (keepDaemon=false)
-	pendingUI map[string]*pendingReq
-	cardWs    map[string]string    // card → workspace (H2)
-	cardModel map[string]string    // --model do spawn por card (reaplicado em restart/reabrir)
-	newCards  map[string]bool      // ids reservados pela UI ainda sem pty.ensure (criação de card novo)
-	attachAt  map[string]time.Time // último pty.ensure por card (filtro de DA após replay)
-	ridSeq    atomic.Uint64
+	titleMu     sync.Mutex // serializa spawn p/ títulos únicos
+	mu          sync.Mutex // estado: ws ativo, presets, UIs, pendentes
+	curWs       string
+	curCwd      string              // raiz do workspace ativo (root, senão cwd legado)
+	focused     map[string]bool     // cards focados/visíveis na UI (não hibernam)
+	focusAt     time.Time           // último card.focus recebido (zero = UI nunca informou)
+	base        map[string]int      // baseline de descendentes por card (sweeper)
+	wq          map[string][][]byte // entrada da UI aguardando o card acordar
+	presets     []store.Preset
+	uis         []*conn
+	uiEver      bool        // pelo menos uma UI anexou desde o start (auto-saída só aí)
+	uiGraceT    *time.Timer // timer de saída após a última UI (keepDaemon=false)
+	pendingUI   map[string]*pendingReq
+	cardWs      map[string]string    // card → workspace (H2)
+	cardModel   map[string]string    // --model do spawn por card (reaplicado em restart/reabrir)
+	cardEffort  map[string]string    // --effort do spawn por card (reaplicado em restart/reabrir)
+	newCards    map[string]bool      // ids reservados pela UI ainda sem pty.ensure (criação de card novo)
+	attachAt    map[string]time.Time // último pty.ensure por card (filtro de DA após replay)
+	sessionKeep bool                 // "Manter rodando e fechar" só desta sessão (não grava config.json)
+	ridSeq      atomic.Uint64
 
 	sendMu  sync.Mutex // serializa extração+envio de pty.data/exit (ordem)
 	pmu     sync.Mutex // dados de PTY pendentes p/ a UI
@@ -94,7 +96,7 @@ type conn struct {
 }
 
 func New(cfg Config) *Server {
-	s := &Server{cfg: cfg, pendingUI: map[string]*pendingReq{}, pending: map[string]*chunk{}, cardWs: store.CardWorkspaces(), attachAt: map[string]time.Time{}, cardModel: map[string]string{}, newCards: map[string]bool{}, wq: map[string][][]byte{}, done: make(chan struct{})}
+	s := &Server{cfg: cfg, pendingUI: map[string]*pendingReq{}, pending: map[string]*chunk{}, cardWs: store.CardWorkspaces(), attachAt: map[string]time.Time{}, cardModel: map[string]string{}, cardEffort: map[string]string{}, newCards: map[string]bool{}, wq: map[string][][]byte{}, done: make(chan struct{})}
 	s.presets = store.LoadPresets()
 	ws := store.LoadWorkspace("")
 	s.curWs, s.curCwd = store.WorkspaceName(ws), store.WorkspaceRoot(ws)
@@ -216,10 +218,15 @@ func (s *Server) serve(nc net.Conn) {
 // Mantém ordem estrita só em pty.write/resize/send, ws.*, links.set, presets.*.
 func isSlow(cmd string) bool {
 	switch cmd {
-	case "wait", "card.wake", "screenshot", "pty.kill", "pty.killAll", "pty.detachAll", "app.flush", "usage.get", "usage.setSettings",
-		"providers.list", "providers.refresh", "providers.test", // --version de cada CLI: até ~4 s
-		"providers.models",  // `opencode models`: até ~15 s (com cache de 60 s)
-		"providers.key.set": // validação da chave por HTTP: até ~10 s
+	case "wait", "card.wake", "screenshot", "pty.kill", "pty.killAll", "pty.detachAll", "app.flush", "usage.get", "usage.setSettings":
+		return true
+	case "providers.list", "providers.refresh", "providers.test": // --version de cada CLI: até ~4 s
+		return true
+	case "providers.models", "opencode.models": // `opencode models`: até ~15 s (com cache de 60 s)
+		return true
+	case "providers.key.set": // validação da chave por HTTP: até ~10 s
+		return true
+	case "pty.ensure", "pty.restart", "pty.send", "spawn": // buildSpawn/exec de opencode/sessão podem levar segundos
 		return true
 	}
 	return false // notes.* fica em ordem (N4)
@@ -258,7 +265,11 @@ func (s *Server) dispatch(c *conn, l []byte) {
 		}()
 		res, err := s.handle(c, req.Cmd, req.Args)
 		if err != nil {
-			c.send(line(Args{"id": req.ID, "ok": false, "error": err.Error()}))
+			ev := Args{"id": req.ID, "ok": false, "error": err.Error()}
+			if code := errorCode(err); code != "" {
+				ev["code"] = code
+			}
+			c.send(line(ev))
 			return
 		}
 		c.send(line(Args{"id": req.ID, "ok": true, "result": res}))

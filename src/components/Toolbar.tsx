@@ -1,15 +1,18 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import { useStore } from '../store'
+import { agentRunning, agentStatusOf, useStore } from '../store'
 import Logo from './Logo'
 import AgentsMenu from './AgentsMenu'
 import ProvidersPanel from './ProvidersPanel'
 import UsageMeter from './UsageMeter'
 import MemMeter from './MemMeter'
-import { Check, ChevronDown, Folder, Keyboard, LayoutGrid, Moon, Pencil, Plus, Settings2, SquareTerminal, StickyNote, Trash2, Type } from './icons'
+import NotesMenu from './NotesMenu'
+import { Bell, Check, ChevronDown, Folder, Keyboard, LayoutGrid, Moon, Pencil, Plus, Settings2, SquareTerminal, StickyNote, Trash2, Type } from './icons'
 import { askConfirm } from '../confirm'
 import { toast } from '../toast'
 import { errorText } from '../errors'
 import { MAX_FONT_SIZE, MIN_FONT_SIZE, setTermFontSize, setTermWebgl, useTermSettings } from '../terminalSettings'
+import { setNotificationsEnabled, useNotificationsEnabled } from '../notifySettings'
+import './AgentStatus.css'
 
 interface Props {
   onNewCard: (presetId: string) => void
@@ -41,12 +44,38 @@ function WorkspaceMenu({ onSwitch, onCreate, onRename, onDelete }: {
 }) {
   const workspace = useStore((s) => s.workspace)
   const workspaces = useStore((s) => s.workspaces)
-  const count = useStore((s) => s.nodes.filter((n) => n.type === 'terminal').length)
+  const localLive = useStore((s) => s.nodes.filter((n) => n.type === 'terminal' && agentRunning(s, n.id)).length)
+  const [liveByWs, setLiveByWs] = useState<Record<string, number>>({})
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState<'idle' | 'create' | 'rename'>('idle')
   const settled = useRef(false)
   const root = useRef<HTMLDivElement>(null)
   const [policy, setPolicy] = useState('ask')
+
+  useEffect(() => {
+    let alive = true
+    let iv: ReturnType<typeof setInterval> | undefined
+    const load = () =>
+      window.canvas.ws
+        .live()
+        .then((m) => alive && setLiveByWs(m ?? {}))
+        .catch(() => {})
+    // com a janela oculta/minimizada não consulta o daemon; volta ao ficar visível
+    const sync = () => {
+      if (iv) clearInterval(iv)
+      iv = undefined
+      if (!alive || document.hidden) return
+      void load()
+      iv = setInterval(() => void load(), 4000)
+    }
+    sync()
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      alive = false
+      if (iv) clearInterval(iv)
+      document.removeEventListener('visibilitychange', sync)
+    }
+  }, [workspace])
 
   useEffect(() => {
     let alive = true
@@ -93,10 +122,11 @@ function WorkspaceMenu({ onSwitch, onCreate, onRename, onDelete }: {
       setOpen(false)
       return
     }
-    if (count > 0) {
+    const liveHere = liveByWs[workspace] ?? localLive
+    if (liveHere > 0) {
       const ok = await askConfirm({
         title: 'Trocar de espaço de trabalho?',
-        body: 'Trocar desconecta os terminais deste espaço. As sessões persistentes continuam em segundo plano.',
+        body: `${liveHere} ${liveHere === 1 ? 'agente continua rodando' : 'agentes continuam rodando'} em segundo plano. Ao trocar, os terminais daqui ficam escondidos, mas continuam trabalhando.`,
         confirmLabel: 'Trocar'
       })
       if (!ok) return
@@ -141,7 +171,7 @@ function WorkspaceMenu({ onSwitch, onCreate, onRename, onDelete }: {
   const deleteWorkspace = async () => {
     const ok = await askConfirm({
       title: `Excluir o espaço de trabalho "${workspace}"?`,
-      body: 'Os terminais dele serão encerrados e os cards salvos serão perdidos. Os arquivos .md das notas ficam no vault.',
+      body: 'Os terminais dele serão encerrados e os cartões salvos serão perdidos. As notas continuam salvas na sua pasta de notas.',
       confirmLabel: 'Excluir',
       danger: true
     })
@@ -154,11 +184,17 @@ function WorkspaceMenu({ onSwitch, onCreate, onRename, onDelete }: {
     }
   }
 
+  const otherLive = Object.entries(liveByWs).reduce((n, [w, c]) => (w === workspace ? n : n + (c || 0)), 0)
   return (
     <div className="agents ws-menu" ref={root}>
       <button className="ws-pill" onClick={() => setOpen((o) => !o)} title="Espaço de trabalho" aria-haspopup="menu" aria-expanded={open}>
         <LayoutGrid size={16} />
         <span className="ws-pill-name">{workspace}</span>
+        {otherLive > 0 && (
+          <span className="ws-live-badge" title={`${otherLive} ${otherLive === 1 ? 'agente rodando' : 'agentes rodando'} em outros espaços de trabalho`}>
+            {otherLive} em outros
+          </span>
+        )}
         <ChevronDown size={14} />
       </button>
       {open && (
@@ -167,6 +203,11 @@ function WorkspaceMenu({ onSwitch, onCreate, onRename, onDelete }: {
             {workspaces.map((w) => (
               <button key={w} className={`ws-item${w === workspace ? ' on' : ''}`} onClick={() => void switchTo(w)}>
                 <span className="ws-item-name">{w}</span>
+                {w !== workspace && (liveByWs[w] ?? 0) > 0 && (
+                  <span className="ws-live-badge" title={`${liveByWs[w]} agente(s) rodando neste espaço`}>
+                    {liveByWs[w]}
+                  </span>
+                )}
                 {w === workspace && <Check size={14} />}
               </button>
             ))}
@@ -198,18 +239,23 @@ function WorkspaceMenu({ onSwitch, onCreate, onRename, onDelete }: {
           ) : (
             <>
               <button className="ws-action" onClick={() => openMode('create')}>
-                <Plus size={14} /> Novo workspace
+                <Plus size={14} /> Novo espaço de trabalho
               </button>
               <button className="ws-action" onClick={() => openMode('rename')}>
                 <Pencil size={14} /> Renomear
               </button>
-              <button className="ws-action danger" onClick={() => void deleteWorkspace()} disabled={workspaces.length <= 1}>
+              <button
+                className="ws-action danger"
+                onClick={() => void deleteWorkspace()}
+                disabled={workspaces.length <= 1}
+                title={workspaces.length <= 1 ? 'Não dá para excluir o único espaço de trabalho' : undefined}
+              >
                 <Trash2 size={14} /> Excluir
               </button>
             </>
           )}
           <div className="menu-sep" />
-          <div className="menu-title">Modelos do Gerente</div>
+          <div className="menu-title">Modelos que o Gerente pode usar</div>
           {POLICY_OPTIONS.map(([v, label]) => (
             <label key={v} className="radio-row">
               <input type="radio" name="policy" checked={policy === v} onChange={() => changePolicy(v)} />
@@ -227,6 +273,7 @@ function SettingsMenu() {
   const [open, setOpen] = useState(false)
   const [hib, setHib] = useState(0)
   const [keep, setKeep] = useState(false)
+  const notifications = useNotificationsEnabled()
   const term = useTermSettings()
   const root = useRef<HTMLDivElement>(null)
 
@@ -279,7 +326,7 @@ function SettingsMenu() {
               ))}
             </select>
           </label>
-          <label className="radio-row" title="Manter agentes rodando depois de fechar o Colmeia (o daemon fica em segundo plano)">
+          <label className="radio-row" title="Manter agentes rodando depois de fechar o Colmeia (o serviço do Colmeia continua em segundo plano). Vale para os próximos fechamentos.">
             <input
               type="checkbox"
               checked={keep}
@@ -297,8 +344,12 @@ function SettingsMenu() {
             />
             <span>Manter agentes rodando ao fechar</span>
           </label>
+          <label className="radio-row settings-check" title="Mostra um aviso do sistema quando um agente termina, encerra com erro ou fica esperando uma permissão">
+            <input type="checkbox" checked={notifications} onChange={(e) => setNotificationsEnabled(e.target.checked)} />
+            <span>Avisar quando um agente terminar ou pedir permissão</span>
+          </label>
           <div className="menu-sep" />
-          <label className="settings-row" title="Tamanho da fonte do terminal em todos os cards (aplica na hora)">
+          <label className="settings-row" title="Tamanho da fonte do terminal em todos os cartões (aplica na hora)">
             <Type size={14} />
             <span className="lbl">Tamanho da fonte do terminal</span>
             <select value={term.fontSize} onChange={(e) => setTermFontSize(Number(e.target.value))}>
@@ -311,14 +362,42 @@ function SettingsMenu() {
           </label>
           <label
             className="radio-row settings-check"
-            title="Usa WebGL para desenhar o terminal (mais rápido). Desligue se aparecerem artefatos."
+            title="Usa a aceleração de vídeo para desenhar o terminal (mais rápido). Desligue se aparecerem falhas."
           >
             <input type="checkbox" checked={term.webgl} onChange={(e) => setTermWebgl(e.target.checked)} />
-            <span>Aceleração de vídeo do terminal (WebGL)</span>
+            <span>Aceleração de vídeo do terminal</span>
           </label>
         </div>
       )}
     </div>
+  )
+}
+
+function WaitingIndicator() {
+  const waiting = useStore((s) =>
+    s.nodes
+      .filter((n) => n.type === 'terminal')
+      .map((n) => n.id)
+      .filter((id) => agentStatusOf(s, id) === 'waiting')
+      .join(',')
+  )
+  const ids = waiting ? waiting.split(',') : []
+  if (!ids.length) return null
+  const first = ids[0]
+  return (
+    <button
+      className="tb-wait-btn"
+      onClick={() => {
+        const st = useStore.getState()
+        st.set({ chatCard: first })
+        st.setViewMode('chat')
+      }}
+      title={`${ids.length} ${ids.length === 1 ? 'agente está esperando você' : 'agentes estão esperando você'}. Clique para abrir.`}
+      aria-label={`${ids.length} esperando você`}
+    >
+      <Bell size={14} />
+      <span>{ids.length} esperando você</span>
+    </button>
   )
 }
 
@@ -329,8 +408,8 @@ function ViewSwitch() {
   return (
     <div className="view-switch" role="tablist" aria-label="Modo de exibição" data-mode={mode}>
       <i className="vs-thumb" />
-      <button role="tab" aria-selected={mode === 'canvas'} className={mode === 'canvas' ? 'on' : ''} onClick={() => setMode('canvas')} title="Canvas com os terminais (Ctrl+1)">
-        Canvas
+      <button role="tab" aria-selected={mode === 'canvas'} className={mode === 'canvas' ? 'on' : ''} onClick={() => setMode('canvas')} title="Quadro com os terminais (Ctrl+1)">
+        Quadro
       </button>
       <button role="tab" aria-selected={mode === 'chat'} className={mode === 'chat' ? 'on' : ''} onClick={() => setMode('chat')} title="Conversa com os agentes (Ctrl+2)">
         Chat
@@ -365,21 +444,23 @@ function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCreateWorkspace, o
 
       <AgentsMenu onNewCard={onNewCard} />
 
-      <button className="tool-btn" title="Terminal (shell puro)" onClick={() => onNewCard('shell')}>
+      <button className="tool-btn" title="Terminal simples" onClick={() => onNewCard('shell')}>
         <SquareTerminal size={16} />
         <span className="lbl">Terminal</span>
       </button>
-      <button className="tool-btn" title="Nova nota em markdown (salva no vault)" onClick={onNewNote}>
+      <button className="tool-btn" title="Nova nota em markdown (salva na sua pasta de notas)" onClick={onNewNote}>
         <StickyNote size={16} />
         <span className="lbl">Nota</span>
       </button>
+      <NotesMenu />
 
       <span className="spacer" />
 
+      <WaitingIndicator />
       <MemMeter />
       <UsageMeter />
 
-      <button className="folder-pill" onClick={pickDir} title={cwd || 'Pasta do projeto (vale para cards novos/reiniciados)'}>
+      <button className="folder-pill" onClick={pickDir} title={cwd || 'Pasta do projeto (vale para cartões novos e reiniciados)'}>
         <Folder size={16} />
         <span className="folder-name">{basename(cwd) || '…'}</span>
       </button>

@@ -51,15 +51,13 @@ func (p *unixProc) Wait() (int, error) {
 	return code, err
 }
 
-// Terminate: SIGHUP (ou SIGKILL se hard) no grupo e no pid.
+// Terminate: SIGHUP (ou SIGKILL se hard) na árvore: descendentes, grupo e pid.
 func (p *unixProc) Terminate(hard bool) {
 	sig := syscall.SIGHUP
 	if hard {
 		sig = syscall.SIGKILL
 	}
-	pid := p.cmd.Process.Pid
-	_ = syscall.Kill(-pid, sig)
-	_ = syscall.Kill(pid, sig)
+	SignalTree(p.cmd.Process.Pid, sig)
 }
 
 func startProc(name string, args []string, dir string, env []string, cols, rows int) (ptyIO, procHandle, error) {

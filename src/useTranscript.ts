@@ -49,7 +49,7 @@ function readError(e: unknown): { gone: boolean; text: string } {
   const raw = e instanceof Error ? e.message : String(e)
   const msg = raw.replace(/^.*?Error invoking remote method '[^']*':\s*(Error:\s*)?/, '')
   if (/card encerrado|n[ãa]o encontrado/i.test(msg)) return { gone: true, text: '' }
-  return { gone: false, text: 'Não consegui ler a conversa agora. Vou tentar de novo sozinho.' }
+  return { gone: false, text: 'Não consegui ler a conversa agora.' }
 }
 
 /** Lê a conversa de um card Claude (incremental por offset) enquanto `active`. */
@@ -70,7 +70,7 @@ export function useTranscript(id: string | null, active: boolean) {
   idRef.current = id
   const state = useRef({ offset: 0, session: '' })
   const older = useRef({ offset: 0, loaded: false })
-  const kickRef = useRef<() => void>(() => {})
+  const kickRef = useRef<(force?: boolean) => void>(() => {})
 
   // useLayoutEffect: zera a conversa do agente anterior antes do paint (sem piscar na troca)
   useLayoutEffect(() => {
@@ -96,6 +96,7 @@ export function useTranscript(id: string | null, active: boolean) {
     let busy = false
     let delay = POLL_MS
     let lastSig = ''
+    let attempted = false
     const paused = () => {
       if (document.hidden) return true
       const status = agentStatusOf(useStore.getState(), id)
@@ -107,12 +108,12 @@ export function useTranscript(id: string | null, active: boolean) {
       if (paused()) return
       timer = setTimeout(() => void tick(), ms)
     }
-    const kick = () => {
+    const kick = (force = false) => {
       if (dead) return
       delay = POLL_MS
-      if (paused() || busy) return
+      if ((paused() && !force) || busy) return
       clearTimeout(timer)
-      void tick()
+      void tick(force)
     }
     kickRef.current = kick
     const setRealNow = (fn: (p: ChatEntry[]) => ChatEntry[]) => {
@@ -131,9 +132,11 @@ export function useTranscript(id: string | null, active: boolean) {
       }
       return out
     }
-    const tick = async () => {
-      if (dead || busy || paused()) return
+    const tick = async (force = false) => {
+      // pausado (card encerrado/hibernado ou janela escondida): não faz polling, mas a primeira leitura sempre acontece
+      if (dead || busy || (attempted && paused() && !force)) return
       busy = true
+      attempted = true
       let changed = false
       try {
         const s = state.current
@@ -308,6 +311,13 @@ export function useTranscript(id: string | null, active: boolean) {
     [id, patchPending]
   )
 
+  /** Tenta de novo a leitura da conversa (inclusive com o card encerrado/hibernado). */
+  const reload = useCallback(() => {
+    setError('')
+    setLoaded(false)
+    kickRef.current(true)
+  }, [])
+
   const entries: ChatEntry[] = useMemo(() => [...real, ...pending], [real, pending])
-  return { entries, found, loaded, working, error, gone, model, addPending, markFailed, retryPending, hasOlder, loadingOlder, loadOlder }
+  return { entries, found, loaded, working, error, gone, model, addPending, markFailed, retryPending, hasOlder, loadingOlder, loadOlder, reload }
 }

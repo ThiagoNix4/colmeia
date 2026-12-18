@@ -26,7 +26,7 @@ type providerModel struct {
 
 // Modelos estáticos por provider (opencode é descoberto em tempo de execução).
 var (
-	claudeModels = []string{"opus", "sonnet", "haiku"}
+	claudeModels = []string{"opus", "sonnet", "haiku", "fable"}
 	codexModels  = []string{"gpt-5-codex"}
 )
 
@@ -48,9 +48,22 @@ var providerHubColor = map[string]string{
 
 var hubSlugRe = regexp.MustCompile(`[^a-z0-9]+`)
 
+// hubModelRe: modelo do Hub (claude/codex/opencode) é só identificador, nunca trecho de shell.
+var hubModelRe = regexp.MustCompile(`^[A-Za-z0-9._:/-]+$`)
+
 // hubSlug: id do preset a partir do modelo (mesma regra do AddUserPreset).
 func hubSlug(model string) string {
 	return strings.Trim(hubSlugRe.ReplaceAllString(strings.ToLower(model), "-"), "-")
+}
+
+// hubPresetID: id do preset do Hub. Claude usa prefixo próprio para não cair em removedPresets
+// (claude-haiku/sonnet/opus são ids legados descartados no reload) e sobreviver ao reinício.
+func hubPresetID(provider, model string) string {
+	slug := hubSlug(model)
+	if provider == "claude" {
+		return "hub-claude-" + slug
+	}
+	return provider + "-" + slug
 }
 
 func knownProvider(id string) bool {
@@ -82,6 +95,10 @@ func claudeLabel(model string) (name, hint string) {
 		return "Claude Sonnet", "equilibrado"
 	case "haiku":
 		return "Claude Haiku", "o mais rápido"
+	case "fable":
+		return "Claude Fable", "para os problemas mais difíceis"
+	case "default":
+		return "Claude Padrão", "escolha padrão do Claude"
 	}
 	return prettyModelName(model), ""
 }
@@ -139,7 +156,7 @@ func modelDisplay(provider, model string) providerModel {
 
 // hubPreset monta o preset do Hub para provider+modelo (comando conforme AC5).
 func hubPreset(provider, model string) store.Preset {
-	id := provider + "-" + hubSlug(model)
+	id := hubPresetID(provider, model)
 	var cmd string
 	if provider == "claude" {
 		cmd = store.WorkerCommand(model)
@@ -327,6 +344,9 @@ func (s *Server) providersPresetsSet(from, id string, models []string) (Args, er
 				skipped = append(skipped, m)
 				continue
 			}
+		} else if !hubModelRe.MatchString(m) {
+			skipped = append(skipped, m)
+			continue
 		}
 		p := hubPreset(id, m)
 		if reserved[p.ID] {
@@ -391,6 +411,8 @@ func (s *Server) providersPresetAdd(from, id, model string) (Args, error) {
 		if err := store.ValidOpencodeModel(model); err != nil {
 			return nil, err
 		}
+	} else if !hubModelRe.MatchString(model) {
+		return nil, fmt.Errorf("modelo inválido: %s", model)
 	}
 	p := hubPreset(id, model)
 

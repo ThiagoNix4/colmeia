@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,9 +47,10 @@ func ConfigDir() string {
 func secretFile() string { return filepath.Join(ConfigDir(), "secret") }
 
 var (
-	mu     sync.Mutex
-	secret []byte
-	hexStr string
+	mu        sync.Mutex
+	secret    []byte
+	hexStr    string
+	secretErr error
 )
 
 func readSecret() ([]byte, string, bool) {
@@ -72,18 +75,42 @@ func load() []byte {
 	if secret != nil {
 		return secret
 	}
+	if secretErr != nil {
+		return nil
+	}
 	if s, h, ok := readSecret(); ok {
 		secret, hexStr = s, h
 		return secret
 	}
-	_ = os.MkdirAll(ConfigDir(), 0o755)
+	fail := func(err error) []byte {
+		secretErr = err
+		log.Printf("segredo da UI: %v", err)
+		return nil
+	}
+	if err := os.MkdirAll(ConfigDir(), 0o700); err != nil {
+		return fail(fmt.Errorf("criar pasta de config: %w", err))
+	}
+	_ = os.Chmod(ConfigDir(), 0o700)
 	fresh := make([]byte, 32)
-	_, _ = rand.Read(fresh)
+	if _, err := rand.Read(fresh); err != nil {
+		return fail(fmt.Errorf("gerar segredo: %w", err))
+	}
 	h := hex.EncodeToString(fresh)
-	f, err := os.OpenFile(secretFile(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file := secretFile()
+	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
-		_, _ = f.WriteString(h)
-		f.Close()
+		werr := error(nil)
+		if _, werr = f.WriteString(h); werr == nil {
+			werr = f.Sync()
+		}
+		if cerr := f.Close(); werr == nil {
+			werr = cerr
+		}
+		if werr != nil {
+			_ = os.Remove(file)
+			return fail(fmt.Errorf("gravar segredo: %w", werr))
+		}
+		_ = os.Chmod(file, 0o600)
 		secret, hexStr = fresh, h
 		return secret
 	}
@@ -92,13 +119,14 @@ func load() []byte {
 		secret, hexStr = s, hh
 		return secret
 	}
-	secret, hexStr = fresh, h
-	return secret
+	return fail(fmt.Errorf("criar segredo: %w", err))
 }
 
 // SecretHex: conteúdo de ~/.config/colmeia/secret (para ui.attach).
 func SecretHex() string {
-	load()
+	if load() == nil {
+		return ""
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	return hexStr
@@ -106,21 +134,33 @@ func SecretHex() string {
 
 // CheckSecret compara em tempo constante o segredo enviado pela UI.
 func CheckSecret(s string) bool {
-	return hmac.Equal([]byte(strings.TrimSpace(s)), []byte(SecretHex()))
+	expected := SecretHex()
+	if expected == "" {
+		return false
+	}
+	return hmac.Equal([]byte(strings.TrimSpace(s)), []byte(expected))
 }
 
 func TokenFor(cardID string) string {
-	m := hmac.New(sha256.New, load())
+	key := load()
+	if key == nil {
+		return ""
+	}
+	m := hmac.New(sha256.New, key)
 	m.Write([]byte(cardID))
 	return hex.EncodeToString(m.Sum(nil))[:32]
 }
 
 func VerifyToken(cardID string, token any) bool {
 	t, ok := token.(string)
-	if !ok {
+	if !ok || t == "" {
 		return false
 	}
-	return hmac.Equal([]byte(TokenFor(cardID)), []byte(t))
+	expected := TokenFor(cardID)
+	if expected == "" {
+		return false
+	}
+	return hmac.Equal([]byte(expected), []byte(t))
 }
 
 // Origin classifica o processo remoto.

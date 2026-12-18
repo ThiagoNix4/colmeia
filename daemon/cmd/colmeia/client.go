@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"colmeia/daemon/internal/auth"
 )
@@ -27,6 +28,10 @@ func sockPath() string {
 	}
 	return defaultSock(auth.Instance())
 }
+
+// callTimeout: prazo padrão das chamadas ao daemon (evita CLI presa para sempre).
+// wait/ask são longos por natureza e ficam sem prazo.
+const callTimeout = 60 * time.Second
 
 // call: uma linha JSON por conexão; devolve o "result" decodificado.
 func call(cmd string, a args) (any, error) {
@@ -59,6 +64,9 @@ func call(cmd string, a args) (any, error) {
 		return nil, err
 	}
 	defer conn.Close()
+	if cmd != "wait" && cmd != "ask" {
+		_ = conn.SetDeadline(time.Now().Add(callTimeout))
+	}
 	b, _ := json.Marshal(map[string]any{"id": 1, "cmd": cmd, "args": a})
 	if _, err := conn.Write(append(b, '\n')); err != nil {
 		return nil, err

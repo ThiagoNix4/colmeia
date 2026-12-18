@@ -10,6 +10,8 @@ export type CardData = {
   title: string
   cwd: string
   model?: string
+  effort?: string
+  fast?: boolean
   noHibernate?: boolean
   status: 'starting' | 'running' | 'exited' | 'hibernated'
   exitCode: number | null
@@ -28,6 +30,12 @@ export interface NotesApi {
   read: (workspace: string, ref: string) => Promise<{ body: string; mtime: number }>
   write: (workspace: string, ref: string, text: string, baseMtime: number) => Promise<{ mtime: number }>
   root: () => Promise<string>
+  closed: (workspace: string) => Promise<{ title: string; file: string }[]>
+  reopen: (workspace: string, file: string) => Promise<NoteCard>
+  dir: (workspace: string) => Promise<string>
+  vault: (workspace: string) => Promise<{ dir: string; vault: string }>
+  openFolder: (workspace: string) => Promise<void>
+  openObsidian: (workspace: string, file: string) => Promise<void>
 }
 
 /** Guard: app antigo em execução pode não ter o canal de notas no preload. */
@@ -80,6 +88,8 @@ export function keyNoticeText(k: KeyStale): string {
 
 /** Agente esperando o usuário (pergunta, permissão ou plano), inferido pelo daemon. */
 export type Waiting = { tool: string; question?: string; options: string[]; multi?: boolean }
+/** Tela do card bloqueada esperando resposta (confiança de pasta, menu ou permissão). */
+export type ScreenBlock = { kind: 'trust' | 'menu' | 'permission' }
 /** Mensagem enviada pela UI que ainda não apareceu na conversa gravada (ou falhou). */
 export type PendingMsg = { id: string; text: string; at: number; failed?: boolean; error?: string }
 /** Pergunta de confirmação genérica (ConfirmHost). */
@@ -121,6 +131,9 @@ interface State {
   setChatWorking: (id: string, w: boolean) => void
   chatWaiting: Record<string, Waiting | undefined>
   setChatWaiting: (id: string, w: Waiting | null) => void
+  /** Tela do card esperando resposta (trust/menu/permissão), para todos os provedores. */
+  chatBlocked: Record<string, ScreenBlock | undefined>
+  setChatBlocked: (id: string, b: ScreenBlock | null) => void
   /** Processo vivo/hibernado, vindo do daemon (o status do canvas escondido pode estar velho). */
   chatLive: Record<string, { alive: boolean; hibernated: boolean }>
   setChatLive: (m: Record<string, { alive: boolean; hibernated: boolean }>) => void
@@ -148,8 +161,6 @@ interface State {
   markKeyStale: (provider: string, reason: KeyStale['reason']) => void
   clearKeyStale: (id: string) => void
   clearKeyStaleReason: (provider: string, reason: KeyStale['reason']) => void
-  /** Pedido de excluir agente aguardando confirmação (diálogo do app). */
-  deleteAsk: { id: string; title: string } | null
   /** Confirmação genérica (diálogo do app). */
   confirmAsk: ConfirmAsk | null
   ready: boolean
@@ -167,7 +178,11 @@ interface State {
   removeEdge: (id: string) => void
   reverseEdge: (id: string) => void
   setEdgeMode: (id: string, mode: EdgeMode) => void
-  addCard: (card: { id: string; preset: string; title: string; cwd: string; model?: string; noHibernate?: boolean }, pos: { x: number; y: number }, size?: { width?: number; height?: number }) => void
+  addCard: (
+    card: { id: string; preset: string; title: string; cwd: string; model?: string; effort?: string; fast?: boolean; noHibernate?: boolean },
+    pos: { x: number; y: number },
+    size?: { width?: number; height?: number }
+  ) => void
   removeCard: (id: string) => void
   patchCard: (id: string, patch: Partial<CardData>) => void
   addNote: (note: NoteCard, pos: { x: number; y: number }) => void
@@ -274,7 +289,6 @@ export const useStore = create<State>((set, get) => ({
     }
     if (changed) set({ keyStale: next })
   },
-  deleteAsk: null,
   confirmAsk: null,
   chatWaiting: {},
   setChatWaiting: (id, w) => {
@@ -286,6 +300,16 @@ export const useStore = create<State>((set, get) => ({
     }
     if (cur && cur.tool === w.tool && cur.question === w.question && !cur.multi === !w.multi && cur.options.join('\u0001') === w.options.join('\u0001')) return
     set({ chatWaiting: { ...get().chatWaiting, [id]: w } })
+  },
+  chatBlocked: {},
+  setChatBlocked: (id, b) => {
+    const cur = get().chatBlocked[id]
+    if (!b) {
+      if (cur) set({ chatBlocked: { ...get().chatBlocked, [id]: undefined } })
+      return
+    }
+    if (cur?.kind === b.kind) return
+    set({ chatBlocked: { ...get().chatBlocked, [id]: b } })
   },
   chatLive: {},
   setChatLive: (m) => {
@@ -327,6 +351,7 @@ export const useStore = create<State>((set, get) => ({
       chatCard: s.chatCard && keep.has(s.chatCard) ? s.chatCard : null,
       chatWorking: f(s.chatWorking),
       chatWaiting: f(s.chatWaiting),
+      chatBlocked: f(s.chatBlocked),
       chatLive: f(s.chatLive),
       chatUnread: f(s.chatUnread),
       chatDrafts: f(s.chatDrafts),
@@ -357,13 +382,23 @@ export const useStore = create<State>((set, get) => ({
   unlink: (a, b) =>
     set({ edges: get().edges.filter((e) => !((e.source === a && e.target === b) || (e.source === b && e.target === a))) }),
   removeEdge: (id) => set({ edges: get().edges.filter((e) => e.id !== id) }),
-  reverseEdge: (id) =>
+  reverseEdge: (id) => {
+    const edges = get().edges
+    const cur = edges.find((e) => e.id === id)
+    if (!cur) return
+    // já existe um link no sentido inverso: faz merge (sem duplicar id) e remove o original
+    const other = edges.find((e) => e.source === cur.target && e.target === cur.source)
+    if (other) {
+      set({ edges: edges.filter((e) => e.id !== id).map((e) => (e === other ? { ...e, data: { ...(e.data as EdgeData | undefined), mode: edgeMode(cur) } } : e)) })
+      return
+    }
+    const newId = `e-${cur.target}-${cur.source}`
     set({
-      edges: get().edges.map((e) =>
+      edges: edges.map((e) =>
         e.id === id
           ? {
               ...e,
-              id: `e-${e.target}-${e.source}`,
+              id: edges.some((x) => x.id === newId) ? e.id : newId,
               source: e.target,
               target: e.source,
               sourceHandle: e.targetHandle,
@@ -371,7 +406,8 @@ export const useStore = create<State>((set, get) => ({
             }
           : e
       )
-    }),
+    })
+  },
   setEdgeMode: (id, mode) =>
     set({ edges: get().edges.map((e) => (e.id === id ? { ...e, data: { ...(e.data as EdgeData | undefined), mode } } : e)) }),
   connect: (source, target, sourceHandle, targetHandle, mode) => {
@@ -423,7 +459,17 @@ export const useStore = create<State>((set, get) => ({
       width: size?.width || CARD_W,
       height: size?.height || CARD_H,
       dragHandle: '.card-header',
-      data: { preset: card.preset, title: cleanCardTitle(card.title, card.id), cwd: card.cwd, ...(card.model ? { model: card.model } : {}), ...(card.noHibernate ? { noHibernate: true } : {}), status: 'starting', exitCode: null }
+      data: {
+        preset: card.preset,
+        title: cleanCardTitle(card.title, card.id),
+        cwd: card.cwd,
+        ...(card.model ? { model: card.model } : {}),
+        ...(card.effort ? { effort: card.effort } : {}),
+        ...(card.fast ? { fast: true } : {}),
+        ...(card.noHibernate ? { noHibernate: true } : {}),
+        status: 'starting',
+        exitCode: null
+      }
     }
     markFresh(card.id)
     set({ nodes: [...get().nodes.map((n) => ({ ...n, selected: false })), { ...node, selected: true }] })
@@ -461,6 +507,7 @@ export const useStore = create<State>((set, get) => ({
       edges: st.edges.filter((e) => e.source !== id && e.target !== id),
       chatWorking: drop(st.chatWorking),
       chatWaiting: drop(st.chatWaiting),
+      chatBlocked: drop(st.chatBlocked),
       chatLive: drop(st.chatLive),
       chatUnread: drop(st.chatUnread),
       chatDrafts: drop(st.chatDrafts),
@@ -514,10 +561,15 @@ export function agentStatusOf(s: Snap, id: string): AgentStatus {
   const gone = lv ? !lv.alive && !lv.hibernated : n.data.status === 'exited'
   if (gone) return 'exited'
   if (hib) return s.chatWaking[id] ? 'waking' : 'hibernated'
-  const isClaude = cardKind(s.presets.find((p) => p.id === n.data.preset), n.data.preset) === 'claude'
-  if (isClaude && s.chatWaiting[id]) return 'waiting'
-  if (isClaude && s.chatWorking[id]) return 'working'
+  if (s.chatWaiting[id] || s.chatBlocked[id]) return 'waiting'
+  if (s.chatWorking[id]) return 'working'
   return 'alive'
+}
+
+/** Agente vivo (rodando, parado, trabalhando ou esperando você). */
+export function agentRunning(s: Snap, id: string): boolean {
+  const st = agentStatusOf(s, id)
+  return st === 'alive' || st === 'working' || st === 'waiting' || st === 'waking'
 }
 
 export const useAgentStatus = (id: string): AgentStatus => useStore((s) => agentStatusOf(s, id))
@@ -538,6 +590,8 @@ export function toWorkspace(s: State, viewport?: Workspace['viewport']): Workspa
         cwd: n.data.cwd,
         ...(n.data.noHibernate ? { noHibernate: true } : {}),
         ...(n.data.model ? { model: n.data.model } : {}),
+        ...(n.data.effort ? { effort: n.data.effort } : {}),
+        ...(n.data.fast ? { fast: true } : {}),
         x: n.position.x,
         y: n.position.y,
         width: n.width ?? n.measured?.width ?? CARD_W,

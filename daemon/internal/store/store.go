@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"colmeia/daemon/internal/auth"
+	"colmeia/daemon/internal/fsutil"
 )
 
 // Preset espelha types.ts.
@@ -65,38 +67,28 @@ func readJSON(file string, v any) bool {
 	return json.Unmarshal(b, v) == nil
 }
 
-func writeJSON(file string, v any) {
-	b, _ := json.MarshalIndent(v, "", "  ")
-	tmp := file + ".tmp"
-	if os.WriteFile(tmp, b, 0o644) == nil {
-		_ = os.Rename(tmp, file)
+func writeJSON(file string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
 	}
+	return fsutil.WriteFileAtomic(file, b, 0o644)
 }
 
 // writeDurable: fsync + rename atômico.
 func writeDurable(file string, data []byte) error {
-	tmp := file + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	_ = f.Sync()
-	f.Close()
-	return os.Rename(tmp, file)
+	return fsutil.WriteFileAtomic(file, data, 0o644)
 }
 
-func setLast(n string) {
+func setLast(n string) error {
 	var cur struct {
 		Last string `json:"last"`
 	}
 	readJSON(stateFile(), &cur)
 	if cur.Last != n {
-		writeJSON(stateFile(), map[string]string{"last": n})
+		return writeJSON(stateFile(), map[string]string{"last": n})
 	}
+	return nil
 }
 
 var safeRe = regexp.MustCompile(`[^\w.-]+`)
@@ -201,8 +193,22 @@ const reviewerID = "claude-reviewer"
 // ReviewerID: id do preset embutido Revisor.
 const ReviewerID = reviewerID
 
-// legacyWorkers: presets embutidos removidos; cards antigos ainda abrem (LegacyPreset).
+// legacyWorkers: presets embutidos removidos; cards antigos são migrados para hub-claude-*.
 var legacyWorkers = map[string]string{"claude-haiku": "haiku", "claude-sonnet": "sonnet", "claude-opus": "opus"}
+
+// legacyWorkerOrder: ordem fixa para migração/síntese dos presets legados do Claude.
+var legacyWorkerOrder = []string{"claude-opus", "claude-sonnet", "claude-haiku"}
+
+var legacyWorkerLabels = map[string]string{"opus": "Claude Opus", "sonnet": "Claude Sonnet", "haiku": "Claude Haiku"}
+
+// LegacyPresetNewID: id novo (hub-claude-<modelo>) de um id legado claude-haiku/sonnet/opus.
+func LegacyPresetNewID(id string) (string, bool) {
+	m, ok := legacyWorkers[id]
+	if !ok {
+		return "", false
+	}
+	return "hub-claude-" + m, true
+}
 
 // LegacyPreset: preset sintético para cards criados com os antigos claude-haiku/sonnet/opus.
 func LegacyPreset(id string) (Preset, bool) {
@@ -210,7 +216,53 @@ func LegacyPreset(id string) (Preset, bool) {
 	if !ok {
 		return Preset{}, false
 	}
-	return Preset{ID: id, Label: "Claude " + m, Color: "#98c379", KeepShell: true, Tool: "claude", Model: m, Command: WorkerCommand(m)}, true
+	return legacyHubPreset(m), true
+}
+
+// legacyHubPreset: preset do Hub equivalente a um legado claude-haiku/sonnet/opus.
+func legacyHubPreset(model string) Preset {
+	return Preset{ID: "hub-claude-" + model, Label: legacyWorkerLabels[model], Color: "#98c379", KeepShell: true, Tool: "claude", Model: model, Hub: true, Command: WorkerCommand(model)}
+}
+
+// migrateLegacyPresetMap: converte a entrada salva claude-haiku/sonnet/opus para hub-claude-*.
+func migrateLegacyPresetMap(p map[string]any, oldID string) map[string]any {
+	model := legacyWorkers[oldID]
+	np := map[string]any{}
+	for k, v := range p {
+		np[k] = v
+	}
+	np["id"] = "hub-claude-" + model
+	np["tool"] = "claude"
+	np["model"] = model
+	np["hub"] = true
+	if asStr(np["label"]) == "" {
+		np["label"] = legacyWorkerLabels[model]
+	}
+	if asStr(np["command"]) == "" {
+		np["command"] = WorkerCommand(model)
+	}
+	if asStr(np["color"]) == "" {
+		np["color"] = "#98c379"
+	}
+	if _, ok := np["keepShell"]; !ok {
+		np["keepShell"] = true
+	}
+	return np
+}
+
+// legacyCardIDsOnDisk: ids legados claude-* ainda referenciados por cards salvos.
+func legacyCardIDsOnDisk() map[string]bool {
+	out := map[string]bool{}
+	for _, n := range listWs() {
+		ws := readDisk(filepath.Join(wsDir(), n+".json"))
+		for _, c := range cardsOf(ws) {
+			id := asStr(c["preset"])
+			if _, ok := legacyWorkers[id]; ok {
+				out[id] = true
+			}
+		}
+	}
+	return out
 }
 
 // WorkerCommand: comando de uma operária Claude (modelo + regras do WORKER.md).
@@ -321,6 +373,10 @@ func LoadPresets() []Preset {
 			over[id] = p
 			continue
 		}
+		if _, legacy := legacyWorkers[id]; legacy {
+			p = migrateLegacyPresetMap(p, id)
+			id = asStr(p["id"])
+		}
 		if id == "" || seen[id] || has(removedPresets, id) {
 			continue
 		}
@@ -328,12 +384,32 @@ func LoadPresets() []Preset {
 		users = append(users, presetFromMap(p))
 		labels = append(labels, asStr(p["label"]))
 	}
+	// Cards antigos com claude-haiku/sonnet/opus: garante o preset Hub correspondente
+	// (o presets.json antigo podia já ter sido limpo por removedPresets).
+	if legacy := legacyCardIDsOnDisk(); len(legacy) > 0 {
+		for _, oldID := range legacyWorkerOrder {
+			if !legacy[oldID] {
+				continue
+			}
+			model := legacyWorkers[oldID]
+			newID := "hub-claude-" + model
+			if seen[newID] || has(removedPresets, newID) || reservedIDs()[newID] {
+				continue
+			}
+			seen[newID] = true
+			p := legacyHubPreset(model)
+			users = append(users, p)
+			labels = append(labels, p.Label)
+		}
+	}
 	merged := append(withBuiltins(over, labels), users...)
 	// grava só se mudou
 	cur, _ := json.Marshal(merged)
 	rawB, _ := json.Marshal(raw)
 	if string(cur) != string(rawB) {
-		writeJSON(presetsFile(), merged)
+		if err := writeJSON(presetsFile(), merged); err != nil {
+			log.Printf("presets.json: %v", err)
+		}
 	}
 	return merged
 }
@@ -419,7 +495,9 @@ func SavePresets(input []map[string]any) ([]Preset, error) {
 		}
 	}
 	full := append(withBuiltins(over, labels), users...)
-	writeJSON(presetsFile(), full)
+	if err := writeJSON(presetsFile(), full); err != nil {
+		return nil, err
+	}
 	return full, nil
 }
 
@@ -521,15 +599,48 @@ func SetWorkspaceRoot(name, root string) error {
 }
 
 // CardFlag: flag booleana persistida no registro do card (ex.: noHibernate).
+// Usa o índice em memória (atualizado em Load/Save/Mutate); se o card ainda não foi visto,
+// lê do disco uma vez. Em erro de leitura assume o padrão seguro (true = não hibernar).
+var cardFlags = map[string]map[string]bool{}
+
+func indexCardFlags(ws Workspace) {
+	for _, c := range cardsOf(ws) {
+		id := asStr(c["id"])
+		if id == "" {
+			continue
+		}
+		fl := map[string]bool{}
+		for k, v := range c {
+			if b, ok := v.(bool); ok {
+				fl[k] = b
+			}
+		}
+		cardFlags[id] = fl
+	}
+}
+
 func CardFlag(cardID, key string) bool {
 	mu.Lock()
 	defer mu.Unlock()
-	for _, n := range listWs() {
-		for _, c := range cardsOf(readDisk(filepath.Join(wsDir(), n+".json"))) {
-			if asStr(c["id"]) == cardID {
-				b, _ := c[key].(bool)
-				return b
-			}
+	if fl, ok := cardFlags[cardID]; ok {
+		return fl[key]
+	}
+	ents, err := os.ReadDir(wsDir())
+	if err != nil {
+		return true // sem leitura confiável: não hiberna
+	}
+	for _, e := range ents {
+		n := e.Name()
+		if !strings.HasSuffix(n, ".json") {
+			continue
+		}
+		ws := readDisk(filepath.Join(wsDir(), n))
+		if ws == nil {
+			continue
+		}
+		indexCardFlags(ws)
+		if fl, ok := cardFlags[cardID]; ok {
+			return fl[key]
 		}
 	}
 	return false
@@ -660,16 +771,24 @@ func LoadWorkspace(name string) Workspace {
 	}
 	n := SafeName(name)
 	ws := readWorkspaceFile(filepath.Join(wsDir(), n+".json"))
-	setLast(n)
+	if err := setLast(n); err != nil {
+		log.Printf("state.json: %v", err)
+	}
 	if ws == nil {
 		return Workspace{"name": n, "cwd": DefaultProjectsDir(), "cards": []any{}, "edges": []any{}}
 	}
 	cs, _ := ws["cards"].([]any)
 	for _, c := range cs {
-		if m, ok := c.(map[string]any); ok && m["preset"] == "opencode-deepseek" {
-			m["preset"] = "opencode"
+		if m, ok := c.(map[string]any); ok {
+			preset := asStr(m["preset"])
+			if preset == "opencode-deepseek" {
+				m["preset"] = "opencode"
+			} else if newID, ok := LegacyPresetNewID(preset); ok {
+				m["preset"] = newID
+			}
 		}
 	}
+	indexCardFlags(ws)
 	return ws
 }
 
@@ -684,7 +803,10 @@ func SaveWorkspace(ws Workspace) error {
 		es, _ := prev["edges"].([]any)
 		if len(cardsOf(prev)) > 0 || len(es) > 0 {
 			if b, err := os.ReadFile(file); err == nil {
-				_ = os.WriteFile(file+".bak", b, 0o644)
+				if err := fsutil.WriteFileAtomic(file+".bak", b, 0o644); err != nil {
+					// erro de backup/permissão não pode bloquear o autosave do workspace principal
+					log.Printf("backup do workspace %s (ignorado): %v", n, err)
+				}
 			}
 		}
 	}
@@ -701,21 +823,50 @@ func SaveWorkspace(ws Workspace) error {
 			}
 		}
 	}
-	b, _ := json.MarshalIndent(out, "", "  ")
+	b, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return err
+	}
 	if err := writeDurable(file, b); err != nil {
 		return err
 	}
-	setLast(n)
-	return nil
+	indexCardFlags(out)
+	pruneCardFlagsLocked()
+	return setLast(n)
 }
 
-func DeleteWorkspace(name string) {
+// pruneCardFlagsLocked: remove do cache em memória cards que não existem mais em nenhum workspace.
+// Exige mu preso.
+func pruneCardFlagsLocked() {
+	keep := map[string]bool{}
+	for _, n := range listWs() {
+		ws := readDisk(filepath.Join(wsDir(), n+".json"))
+		for _, c := range cardsOf(ws) {
+			if id := asStr(c["id"]); id != "" {
+				keep[id] = true
+			}
+		}
+	}
+	for id := range cardFlags {
+		if !keep[id] {
+			delete(cardFlags, id)
+		}
+	}
+}
+
+func DeleteWorkspace(name string) error {
 	mu.Lock()
 	defer mu.Unlock()
 	ensureDirs()
 	f := filepath.Join(wsDir(), SafeName(name)+".json")
-	_ = os.Remove(f)
-	_ = os.Remove(f + ".bak")
+	var firstErr error
+	for _, p := range []string{f, f + ".bak"} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	pruneCardFlagsLocked()
+	return firstErr
 }
 
 func RenameWorkspace(from, to string) (string, error) {
@@ -742,14 +893,18 @@ func RenameWorkspace(from, to string) (string, error) {
 	}
 	if ws := parseWs(dst); ws != nil {
 		ws["name"] = b
-		writeJSON(dst, ws)
+		if err := writeJSON(dst, ws); err != nil {
+			return "", err
+		}
 	}
 	var st struct {
 		Last string `json:"last"`
 	}
 	readJSON(stateFile(), &st)
 	if st.Last == a {
-		writeJSON(stateFile(), map[string]string{"last": b})
+		if err := writeJSON(stateFile(), map[string]string{"last": b}); err != nil {
+			return "", err
+		}
 	}
 	return b, nil
 }
@@ -789,19 +944,25 @@ func LoadEdges(name string) []Edge {
 	return EdgesOf(readDisk(filepath.Join(wsDir(), name+".json")))
 }
 
-// CardModel: --model persistido no registro do card ("" se ausente ou card desconhecido).
-func CardModel(cardID string) string {
+// cardField: campo string persistido no registro do card ("" se ausente ou card desconhecido).
+func cardField(cardID, key string) string {
 	mu.Lock()
 	defer mu.Unlock()
 	for _, n := range listWs() {
 		for _, c := range cardsOf(readDisk(filepath.Join(wsDir(), n+".json"))) {
 			if asStr(c["id"]) == cardID {
-				return strings.TrimSpace(asStr(c["model"]))
+				return strings.TrimSpace(asStr(c[key]))
 			}
 		}
 	}
 	return ""
 }
+
+// CardModel: --model persistido no registro do card ("" se ausente ou card desconhecido).
+func CardModel(cardID string) string { return cardField(cardID, "model") }
+
+// CardEffort: esforço (--effort) persistido no registro do card ("" se ausente).
+func CardEffort(cardID string) string { return cardField(cardID, "effort") }
 
 // CardWorkspaces: id do card → nome do workspace, lido do disco (todos os ws).
 func CardWorkspaces() map[string]string {
@@ -832,7 +993,12 @@ func Mutate(name string, fn func(ws Workspace)) error {
 	fn(ws)
 	ws["name"] = n
 	b, _ := json.MarshalIndent(ws, "", "  ")
-	return writeDurable(file, b)
+	if err := writeDurable(file, b); err != nil {
+		return err
+	}
+	indexCardFlags(ws)
+	pruneCardFlagsLocked()
+	return nil
 }
 
 // AddCard posiciona o card como o renderer (freeSpot): ao lado de `near` (se houver)

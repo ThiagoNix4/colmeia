@@ -1,4 +1,4 @@
-import { Fragment, memo, useState, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Copy } from './icons'
 import { createHighlighter, type HighlightSearch } from './highlight'
 
@@ -132,11 +132,14 @@ function blocks(src: string, h?: Highlighter): ReactNode[] {
 /** Bloco de código com o botão "Copiar". */
 function CodeBlock({ lang, code, h }: { lang?: string; code: string; h?: Highlighter }) {
   const [copied, setCopied] = useState(false)
+  const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(copyTimer.current), [])
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(code)
       setCopied(true)
-      setTimeout(() => setCopied(false), 1400)
+      clearTimeout(copyTimer.current)
+      copyTimer.current = setTimeout(() => setCopied(false), 1400)
     } catch {
       /* sem clipboard */
     }

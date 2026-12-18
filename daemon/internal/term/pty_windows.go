@@ -83,29 +83,28 @@ func (p winPTY) Resize(cols, rows int) error { return p.c.Resize(cols, rows) }
 
 type winProc struct {
 	pid    int
-	h      windows.Handle // processo
+	h      windows.Handle // processo (fechado APENAS pela goroutine dona em startProc)
 	job    windows.Handle // job com KILL_ON_JOB_CLOSE: mata a árvore
 	closed bool
 	soft   func() // fase suave (Ctrl-C via ConPTY)
 	mu     sync.Mutex
+	done   chan struct{} // fechado quando o processo saiu e o handle já foi fechado
+	code   uint32
+	err    error
 }
 
 func (p *winProc) Pid() int { return p.pid }
 
 func (p *winProc) Wait() (int, error) {
-	if _, err := windows.WaitForSingleObject(p.h, windows.INFINITE); err != nil {
-		return -1, err
-	}
-	var code uint32
-	if err := windows.GetExitCodeProcess(p.h, &code); err != nil {
-		return -1, err
+	<-p.done
+	p.mu.Lock()
+	code, werr := p.code, p.err
+	p.mu.Unlock()
+	if werr != nil {
+		return -1, werr
 	}
 	// o processo acabou: sobras da árvore caem junto com o job
 	p.Terminate(true)
-	p.mu.Lock()
-	_ = windows.CloseHandle(p.h) // L2: sem vazar o handle do processo
-	p.h = 0
-	p.mu.Unlock()
 	if code != 0 {
 		return int(code), fmt.Errorf("exit status %d", code)
 	}
@@ -186,12 +185,32 @@ func startProc(name string, args []string, dir string, env []string, cols, rows 
 		}
 		cp = ib
 	}
-	p := &winProc{pid: pid, h: windows.Handle(handle)}
+	p := &winProc{pid: pid, h: windows.Handle(handle), done: make(chan struct{})}
 	p.soft = func() { _, _ = cp.Write([]byte{0x03}) }
 	// H2: o ConPTY só dá EOF ao leitor quando fechado; fecha após o filho sair
-	// (pequena folga para o leitor drenar o que restou no pipe)
+	// (pequena folga para o leitor drenar o que restou no pipe).
+	// Único dono do handle do processo: só esta goroutine espera nele e o fecha (sem use-after-close);
+	// Wait() só aguarda o canal done.
 	go func(h windows.Handle) {
-		_, _ = windows.WaitForSingleObject(h, windows.INFINITE)
+		rc, werr := windows.WaitForSingleObject(h, windows.INFINITE)
+		var code uint32
+		var gerr error
+		switch {
+		case werr != nil:
+			gerr = werr
+		case rc != windows.WAIT_OBJECT_0:
+			gerr = fmt.Errorf("WaitForSingleObject: 0x%x", rc)
+		default:
+			gerr = windows.GetExitCodeProcess(h, &code)
+		}
+		p.mu.Lock()
+		p.code, p.err = code, gerr
+		if p.h != 0 {
+			_ = windows.CloseHandle(p.h)
+			p.h = 0
+		}
+		p.mu.Unlock()
+		close(p.done)
 		time.Sleep(300 * time.Millisecond)
 		_ = cp.Close()
 	}(p.h)

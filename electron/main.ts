@@ -2,10 +2,26 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
-import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import { createHash, randomBytes } from 'node:crypto'
 import { DaemonClient } from './daemonClient'
 import { INSTANCE, PRODUCT_NAME, dataDir, configDir, daemonSocketPath } from './instance'
-import type { DaemonConnState, LinkEdge, NoteCard, Preset, ProviderModel, ProviderStatus, SpawnRequest, UsageSettings, Workspace } from './types'
+import type {
+  CardInfo,
+  DaemonConnState,
+  LinkEdge,
+  NoteCard,
+  Preset,
+  ProviderKeyStatus,
+  ProviderModel,
+  ProviderStatus,
+  PtySendResult,
+  SpawnRequest,
+  TranscriptResult,
+  UsageReport,
+  UsageSettings,
+  Workspace
+} from './types'
 
 // win32: named pipe por usuário e instância; unix: socket em XDG_RUNTIME_DIR (ver instance.ts)
 const socketPath = daemonSocketPath()
@@ -33,6 +49,12 @@ let win: BrowserWindow | null = null
 let daemonFlush: () => Promise<unknown> = async () => {}
 // pede ao daemon para encerrar antes de sair (keepDaemon=false; atribuído em daemonMain)
 let daemonQuit: () => Promise<unknown> = async () => {}
+// marca o daemon como "manter rodando" só nesta sessão (usado em "Manter rodando e fechar")
+let daemonKeep: () => Promise<unknown> = async () => {}
+// "Manter rodando e fechar" escolhido no diálogo vale só para este fechamento (não vira configuração)
+let keepSession = false
+// conta agentes vivos no daemon (atribuído em daemonMain)
+let countLiveAgents: () => Promise<number> = async () => 0
 
 // keepDaemon: manter o daemon vivo ao fechar o app (true = fica em segundo plano).
 const keepDaemon = () => {
@@ -42,16 +64,58 @@ const keepDaemon = () => {
     return false
   }
 }
+// manter o serviço vivo: configuração das Configurações ou escolha só deste fechamento
+const keepOnClose = () => keepDaemon() || keepSession
 
 const send = (channel: string, ...args: unknown[]) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, ...args)
+}
+
+const RENDERER_FILE = path.join(__dirname, '../renderer/index.html')
+
+/** URL do app: origem do dev server (electron-vite dev) ou o index.html do build. */
+const isAppUrl = (raw: string): boolean => {
+  try {
+    const u = new URL(raw)
+    const dev = process.env.ELECTRON_RENDERER_URL
+    if (dev) return u.origin === new URL(dev).origin
+    if (u.protocol !== 'file:') return false
+    const clean = new URL(u.href)
+    clean.hash = ''
+    clean.search = ''
+    return path.resolve(fileURLToPath(clean)) === path.resolve(RENDERER_FILE)
+  } catch {
+    return false
+  }
+}
+
+/** Só aceita IPC vindo do frame principal da janela, na URL do app. */
+const isTrustedSender = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean => {
+  if (!win || win.isDestroyed() || event.sender !== win.webContents) return false
+  const frame = event.senderFrame
+  if (!frame || frame.parent !== null) return false // só frame principal (sem iframes)
+  return isAppUrl(frame.url)
+}
+
+const handle = <A extends unknown[], R>(channel: string, fn: (event: Electron.IpcMainInvokeEvent, ...args: A) => R): void => {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!isTrustedSender(event)) throw new Error('origem não autorizada')
+    return fn(event, ...(args as A))
+  })
+}
+
+const on = <A extends unknown[]>(channel: string, fn: (event: Electron.IpcMainEvent, ...args: A) => void): void => {
+  ipcMain.on(channel, (event, ...args) => {
+    if (!isTrustedSender(event)) return
+    fn(event, ...(args as A))
+  })
 }
 
 function createWindow() {
   win = new BrowserWindow({
     width: 1500,
     height: 950,
-    backgroundColor: '#0f1115',
+    backgroundColor: '#100e0b',
     title: PRODUCT_NAME,
     icon: path.join(app.getAppPath(), 'assets/icon.png'),
     autoHideMenuBar: true,
@@ -61,21 +125,80 @@ function createWindow() {
       : {
           titleBarStyle: 'hidden' as const,
           // mesma cor da toolbar; altura 43 deixa a linha inferior de 1 px contínua sob os botões nativos
-          titleBarOverlay: { color: '#161a22', symbolColor: '#8b93a7', height: 43 }
+          titleBarOverlay: { color: '#19150f', symbolColor: '#a39a8a', height: 43 }
         }),
     webPreferences: {
       preload: path.join(__dirname, '../preload/preload.cjs'),
       contextIsolation: true,
-      sandbox: false
+      sandbox: true,
+      // monitor de agentes e avisos continuam rodando com a janela minimizada
+      backgroundThrottling: false
     }
   })
+  const w = win
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url)
+    try {
+      const u = new URL(url)
+      if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'mailto:') void shell.openExternal(u.href)
+    } catch {
+      /* URL inválida: só nega */
+    }
     return { action: 'deny' }
   })
-  if (process.env.ELECTRON_RENDERER_URL) win.loadURL(process.env.ELECTRON_RENDERER_URL)
-  else win.loadFile(path.join(__dirname, '../renderer/index.html'))
-  win.on('closed', () => (win = null))
+  win.webContents.on('will-navigate', (e) => {
+    if (!isAppUrl(e.url)) e.preventDefault()
+  })
+  win.webContents.on('will-frame-navigate', (e) => {
+    if (!isAppUrl(e.url)) e.preventDefault()
+  })
+  if (process.env.ELECTRON_RENDERER_URL) w.loadURL(process.env.ELECTRON_RENDERER_URL)
+  else w.loadFile(RENDERER_FILE)
+
+  // Fechar com agentes vivos e "manter rodando" desligado: confirma antes de encerrar todos.
+  let allowClose = false
+  let asking = false
+  w.on('close', (e) => {
+    if (allowClose || quitting || keepOnClose()) return
+    e.preventDefault()
+    if (asking) return
+    asking = true
+    void (async () => {
+      try {
+        const n = await countLiveAgents()
+        if (!n || keepOnClose()) {
+          allowClose = true
+          if (!w.isDestroyed()) w.close()
+          return
+        }
+        const r = await dialog.showMessageBox(w, {
+          type: 'warning',
+          buttons: ['Fechar e encerrar', 'Manter rodando e fechar', 'Cancelar'],
+          defaultId: 2,
+          cancelId: 2,
+          noLink: true,
+          title: PRODUCT_NAME,
+          message:
+            n === 1
+              ? 'Há 1 agente rodando. Fechar encerra ele.'
+              : `Há ${n} agentes rodando. Fechar encerra todos.`
+        })
+        if (r.response === 0) {
+          allowClose = true
+          if (!w.isDestroyed()) w.close()
+        } else if (r.response === 1) {
+          keepSession = true
+          await daemonKeep()
+          allowClose = true
+          if (!w.isDestroyed()) w.close()
+        }
+      } catch {
+        /* erro ao perguntar: mantém a janela aberta */
+      } finally {
+        asking = false
+      }
+    })()
+  })
+  w.on('closed', () => (win = null))
 }
 
 
@@ -151,19 +274,19 @@ function daemonMain() {
       cliDir = r.cli
       docsDir = r.docs
     } catch (e) {
-      dialog.showErrorBox(PRODUCT_NAME, `Falha ao copiar o daemon do AppImage: ${e instanceof Error ? e.message : e}`)
+      dialog.showErrorBox(PRODUCT_NAME, `Não consegui preparar o serviço do Colmeia (AppImage): ${e instanceof Error ? e.message : e}`)
       app.exit(1)
     }
   }
-  // Versão diferente do binário: pergunta ao usuário (reiniciar mata os cards vivos)
+  // Versão diferente do binário: pergunta ao usuário (reiniciar encerra os agentes vivos)
   const askRestart = async (running: string, expected: string) => {
     const r = await dialog.showMessageBox({
       type: 'question',
-      buttons: ['Manter daemon atual', 'Reiniciar daemon (cards morrem)'],
+      buttons: ['Manter o serviço atual', 'Reiniciar o serviço (encerra os agentes)'],
       defaultId: 0,
       cancelId: 0,
       title: PRODUCT_NAME,
-      message: `O daemon em execução (${running}) é diferente do instalado (${expected}).`
+      message: `O serviço do Colmeia em execução (${running}) é diferente do instalado (${expected}).`
     })
     return r.response === 1
   }
@@ -187,7 +310,7 @@ function daemonMain() {
   }
   let ready: Promise<void> = connectAttach()
   const fatal = (err: unknown) => {
-    dialog.showErrorBox(PRODUCT_NAME, `Falha ao conectar ao daemon: ${err instanceof Error ? err.message : err}`)
+    dialog.showErrorBox(PRODUCT_NAME, `Não consegui conectar ao serviço do Colmeia: ${err instanceof Error ? err.message : err}`)
     app.exit(1)
   }
   ready.catch(fatal)
@@ -250,7 +373,7 @@ function daemonMain() {
     tokens.set(req.id, tok)
     ensuring.set(req.id, [])
     try {
-      const r = await call<{ replay: string; offset: number; info: unknown }>('pty.ensure', { req })
+      const r = await call<{ replay: string; offset: number; info: CardInfo }>('pty.ensure', { req })
       // o que estava pendente (ainda não enviado) já está no replay
       pending.delete(req.id)
       known.set(req.id, r.offset)
@@ -305,7 +428,7 @@ function daemonMain() {
         if (lr) exitedReqs.set(xid, lr) // guarda p/ pty:restart
         reqs.delete(xid)
         tokens.delete(xid)
-        send('pty:exit', m.id, m.code)
+        send('pty:exit', m.id, m.code, typeof m.error === 'string' && m.error ? m.error : undefined)
         break
       }
       case 'canvas': {
@@ -341,8 +464,16 @@ function daemonMain() {
           win.webContents
             .capturePage()
             .then((img) => {
-              fs.writeFileSync(m.file as string, img.toPNG())
-              reply({ ok: true, result: m.file })
+              // ignora qualquer caminho vindo de fora: grava sempre na pasta temp própria, com nome gerado
+              const dir = path.join(os.tmpdir(), 'colmeia-shot')
+              fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+              if (process.platform !== 'win32' && typeof process.getuid === 'function') {
+                const st = fs.lstatSync(dir)
+                if (!st.isDirectory() || st.isSymbolicLink() || st.uid !== process.getuid()) throw new Error('pasta temporária insegura')
+              }
+              const file = path.join(dir, `shot-${Date.now()}-${randomBytes(6).toString('hex')}.png`)
+              fs.writeFileSync(file, img.toPNG(), { flag: 'wx', mode: 0o600 })
+              reply({ ok: true, result: file })
             })
             .catch((e) => reply({ ok: false, error: String(e?.message ?? e) }))
         }
@@ -350,7 +481,28 @@ function daemonMain() {
     }
   })
   daemonFlush = () => dc.call('app.flush', {}, 3000).catch(() => {})
-  daemonQuit = () => (keepDaemon() ? Promise.resolve() : dc.quitAndWait())
+  daemonQuit = () => (keepOnClose() ? Promise.resolve() : dc.quitAndWait())
+  // "Manter rodando e fechar" só nesta sessão: não grava keepDaemon no config.json;
+  // ao reabrir o app o serviço zera o manter da sessão anterior e volta a perguntar.
+  daemonKeep = async () => {
+    try {
+      await dc.call('daemon.keep.session')
+    } catch {
+      /* sem serviço: a janela fecha mesmo assim */
+    }
+  }
+  countLiveAgents = async () => {
+    try {
+      const list = await Promise.race([
+        call<CardInfo[]>('pty.list'),
+        new Promise<null>((r) => setTimeout(() => r(null), 1000))
+      ])
+      if (Array.isArray(list)) return list.filter((c) => c.alive && !c.hibernated).length
+    } catch {
+      /* usa a contagem local abaixo */
+    }
+    return reqs.size
+  }
 
   // Conexão caiu (fora do quit): avisa a UI, reconecta, re-anexa e refaz o replay de todos os cards
   let reconnecting = false
@@ -406,8 +558,8 @@ function daemonMain() {
     if (quitting || reconnecting) return
     void startReconnect()
   })
-  ipcMain.handle('daemon:status:get', () => conn)
-  ipcMain.handle('daemon:retry', () => {
+  handle('daemon:status:get', (): DaemonConnState => conn)
+  handle('daemon:retry', (): void => {
     if (quitting || reconnecting || conn.state === 'online') return
     void startReconnect()
   })
@@ -416,7 +568,7 @@ function daemonMain() {
   // (conversa nova, sem histórico). Cards criados depois de abrir (ex.: workers do Gerente) não são
   // afetados, porque nasceram depois de APP_START. A continuidade fica nas notas dos cards.
   const fresh = new Set<string>()
-  ipcMain.handle('pty:ensure', (_e, req: SpawnRequest) => {
+  handle('pty:ensure', (_e, req: SpawnRequest) => {
     if (fresh.has(req.id)) return ensure(req)
     fresh.add(req.id)
     return ensure({ ...req, freshBefore: APP_START }).catch((e) => {
@@ -424,22 +576,28 @@ function daemonMain() {
       throw e
     })
   })
-  ipcMain.handle('pty:hibernate', async (_e, id: string) => {
+  handle('pty:hibernate', async (_e, id: string): Promise<{ id: string; hibernated: boolean }> => {
     const r = await call<{ id: string; hibernated: boolean }>('card.hibernate', { id })
     return r
   })
-  ipcMain.handle('pty:wake', async (_e, id: string) => {
-    const req = reqs.get(id)
-    if (!req) return null
-    await call('card.wake', { id }) // pty.ensure em stub não acorda mais; wake explícito
-    return ensure(req, true) // replay: ring + separador
-  })
-  ipcMain.on('card:focus', (_e, id: string, visible: string[]) => fire('card.focus', { id, visible }))
-  ipcMain.handle('hibernate:get', () => call('hibernate.get'))
-  ipcMain.handle('hibernate:set', (_e, min: number) => call('hibernate.set', { min }))
-  ipcMain.handle('keepDaemon:get', () => call('daemon.keep.get'))
-  ipcMain.handle('keepDaemon:set', (_e, keep: boolean) => call('daemon.keep.set', { keep }))
-  ipcMain.handle('pty:restart', async (_e, id: string) => {
+  handle(
+    'pty:wake',
+    async (_e, id: string): Promise<{ replay: string; offset: number; info: CardInfo } | null> => {
+      const req = reqs.get(id)
+      if (!req) return null
+      await call('card.wake', { id }) // pty.ensure em stub não acorda mais; wake explícito
+      return ensure(req, true) // replay: ring + separador
+    }
+  )
+  on('card:focus', (_e, id: string, visible: string[]) => fire('card.focus', { id, visible }))
+  handle('hibernate:get', (): Promise<{ min: number }> => call<{ min: number }>('hibernate.get'))
+  handle('hibernate:set', (_e, min: number): Promise<{ min: number }> => call<{ min: number }>('hibernate.set', { min }))
+  handle('keepDaemon:get', (): Promise<{ keep: boolean }> => call<{ keep: boolean }>('daemon.keep.get'))
+  handle(
+    'keepDaemon:set',
+    (_e, keep: boolean): Promise<{ keep: boolean }> => call<{ keep: boolean }>('daemon.keep.set', { keep })
+  )
+  handle('pty:restart', async (_e, id: string, opts?: { model?: string; effort?: string }): Promise<void> => {
     known.delete(id) // sessão nova recomeça o contador de bytes
     const er = exitedReqs.get(id)
     if (er) {
@@ -447,30 +605,42 @@ function daemonMain() {
       exitedReqs.delete(id)
     }
     try {
-      return await call('pty.restart', { id })
+      return await call('pty.restart', { id, ...(opts ?? {}) })
     } finally {
       known.delete(id)
     }
   })
-  ipcMain.on('pty:write', (_e, id: string, data: string) => fire('pty.write', { id, data }))
-  ipcMain.on('pty:resize', (_e, id: string, cols: number, rows: number) => fire('pty.resize', { id, cols, rows }))
-  ipcMain.on('pty:kill', (_e, id: string) => {
+  on('pty:write', (_e, id: string, data: string) => fire('pty.write', { id, data }))
+  on('pty:resize', (_e, id: string, cols: number, rows: number) => fire('pty.resize', { id, cols, rows }))
+  on('pty:kill', (_e, id: string) => {
     known.delete(id)
     reqs.delete(id)
     exitedReqs.delete(id)
     fire('pty.kill', { id })
   })
-  ipcMain.on('pty:detachAll', () => fire('pty.detachAll'))
-  ipcMain.on('pty:killAll', () => {
+  on('pty:detachAll', () => fire('pty.detachAll'))
+  on('pty:killAll', () => {
     known.clear()
     reqs.clear()
     exitedReqs.clear()
     fire('pty.killAll')
   })
-  ipcMain.on('pty:setMeta', (_e, id: string, patch: { title?: string }) => fire('pty.setMeta', { id, patch }))
-  ipcMain.handle('pty:send', (_e, ids: string[], text: string) => call('pty.send', { ids, text }))
-  ipcMain.handle('pty:list', () => call('pty.list'))
-  ipcMain.on('app:focusWindow', () => {
+  on('pty:setMeta', (_e, id: string, patch: { title?: string }) => fire('pty.setMeta', { id, patch }))
+  handle('pty:send', async (_e, ids: string[], text: string): Promise<string[]> => {
+    try {
+      const r = await call<PtySendResult>('pty.send', { ids, text })
+      return Array.isArray(r?.sent) ? r.sent : []
+    } catch (err) {
+      // A rejeição do IPC perde propriedades do erro: leva o código no texto para o sendErrors mapear.
+      const e = err as { code?: unknown; message?: unknown }
+      const msg = typeof e?.message === 'string' ? e.message : String(err)
+      const code = typeof e?.code === 'string' && e.code ? `[${e.code}] ` : ''
+      throw new Error(`${code}${msg}`)
+    }
+  })
+  handle('pty:sendDetailed', (_e, ids: string[], text: string): Promise<PtySendResult> => call<PtySendResult>('pty.send', { ids, text }))
+  handle('pty:list', (): Promise<CardInfo[]> => call<CardInfo[]>('pty.list'))
+  on('app:focusWindow', () => {
     if (!win) return
     if (win.isMinimized()) win.restore()
     win.show()
@@ -480,7 +650,7 @@ function daemonMain() {
     if (process.platform === 'linux') app.focus({ steal: true })
   })
   // imagem colada no chat: vira arquivo temporário que o Claude Code lê com @caminho
-  ipcMain.handle('app:savePastedImage', (_e, data: ArrayBuffer) => {
+  handle('app:savePastedImage', (_e, data: ArrayBuffer) => {
     const buf = Buffer.from(data)
     if (!buf.length || buf.length > 25 << 20) throw new Error('imagem inválida')
     const dir = path.join(os.tmpdir(), 'colmeia-paste')
@@ -503,19 +673,21 @@ function daemonMain() {
     fs.writeFileSync(file, buf, { mode: 0o600 })
     return file
   })
-  ipcMain.handle('transcript:get', (_e, id: string, since?: number, session?: string, statusOnly?: boolean, before?: number) =>
-    call('transcript', { id, since: since ?? 0, session, statusOnly: !!statusOnly, before: before ?? 0 })
+  handle(
+    'transcript:get',
+    (_e, id: string, since?: number, session?: string, statusOnly?: boolean, before?: number): Promise<TranscriptResult> =>
+      call<TranscriptResult>('transcript', { id, since: since ?? 0, session, statusOnly: !!statusOnly, before: before ?? 0 })
   )
 
-  ipcMain.handle('app:info', async () => {
+  handle('app:info', async (): Promise<{ socketPath: string; presetsPath: string; home: string }> => {
     await ready
     return info
   })
-  ipcMain.handle('app:newId', () => call('app.newId'))
-  ipcMain.handle('opencode:models', () => call('opencode.models'))
-  ipcMain.handle('presets:get', () => call('presets.get'))
-  ipcMain.handle('presets:save', (_e, list: Preset[]) => call('presets.save', { list }))
-  ipcMain.handle('dialog:pickDir', async (_e, current?: string) => {
+  handle('app:newId', (): Promise<string> => call<string>('app.newId'))
+  handle('opencode:models', (): Promise<string[]> => call<string[]>('opencode.models'))
+  handle('presets:get', (): Promise<Preset[]> => call<Preset[]>('presets.get'))
+  handle('presets:save', (_e, list: Preset[]): Promise<Preset[]> => call<Preset[]>('presets.save', { list }))
+  handle('dialog:pickDir', async (_e, current?: string) => {
     const opts: Electron.OpenDialogOptions = {
       title: 'Pasta do projeto',
       defaultPath: current || os.homedir(),
@@ -524,42 +696,101 @@ function daemonMain() {
     const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     return r.canceled ? null : r.filePaths[0]
   })
-  ipcMain.handle('ws:list', () => call('ws.list'))
-  ipcMain.handle('ws:load', (_e, name?: string) => call('ws.load', { name }))
-  ipcMain.on('ws:save', (_e, ws: Workspace) => fire('ws.save', { ws }))
-  ipcMain.handle('ws:delete', (_e, name: string) => call('ws.delete', { name }))
-  ipcMain.handle('ws:rename', (_e, from: string, to: string) => call('ws.rename', { from, to }))
-  ipcMain.handle('ws:policy', (_e, name: string, set?: string) => call('ws.policy', { name, set }))
-  ipcMain.on('links:set', (_e, edges: LinkEdge[]) => fire('links.set', { edges }))
-  ipcMain.handle('notes:list', (_e, ws: string) => call('notes.list', { ws }))
-  ipcMain.handle('notes:create', (_e, ws: string, title: string) => call('notes.create', { ws, title }))
-  ipcMain.handle('notes:update', (_e, ws: string, id: string, patch: Partial<Omit<NoteCard, 'id' | 'workspace'>>) =>
-    call('notes.update', { ws, id, patch })
+  handle('ws:list', (): Promise<string[]> => call<string[]>('ws.list'))
+  handle('ws:load', (_e, name?: string): Promise<Workspace> => call<Workspace>('ws.load', { name }))
+  on('ws:save', (_e, ws: Workspace) => fire('ws.save', { ws }))
+  handle('ws:delete', (_e, name: string): Promise<void> => call<void>('ws.delete', { name }))
+  handle('ws:rename', (_e, from: string, to: string): Promise<string> => call<string>('ws.rename', { from, to }))
+  handle('ws:policy', (_e, name: string, set?: string): Promise<string> => call<string>('ws.policy', { name, set }))
+  on('links:set', (_e, edges: LinkEdge[]) => fire('links.set', { edges }))
+  handle('notes:list', (_e, ws: string): Promise<NoteCard[]> => call<NoteCard[]>('notes.list', { ws }))
+  handle('notes:create', (_e, ws: string, title: string): Promise<NoteCard> => call<NoteCard>('notes.create', { ws, title }))
+  handle(
+    'notes:update',
+    (_e, ws: string, id: string, patch: Partial<Omit<NoteCard, 'id' | 'workspace'>>): Promise<NoteCard> =>
+      call<NoteCard>('notes.update', { ws, id, patch })
   )
-  ipcMain.handle('notes:remove', (_e, ws: string, id: string, deleteFile?: boolean) =>
-    call('notes.remove', { ws, id, deleteFile })
+  handle(
+    'notes:remove',
+    (_e, ws: string, id: string, deleteFile?: boolean): Promise<void> => call<void>('notes.remove', { ws, id, deleteFile })
   )
-  ipcMain.handle('notes:read', (_e, ws: string, ref: string) => call('notes.read', { ws, ref }))
-  ipcMain.handle('notes:write', (_e, ws: string, ref: string, text: string, baseMtime: number) =>
-    call('notes.write', { ws, ref, text, baseMtime })
+  handle(
+    'notes:read',
+    (_e, ws: string, ref: string): Promise<{ body: string; mtime: number }> => call<{ body: string; mtime: number }>('notes.read', { ws, ref })
   )
-  ipcMain.handle('notes:root', () => call('notes.root'))
-  ipcMain.handle('usage:get', () => call('usage.get'))
-  ipcMain.handle('usage:setSettings', (_e, s: UsageSettings) => call('usage.setSettings', { s }))
-  ipcMain.handle('providers:list', () => call('providers.list'))
-  ipcMain.handle('providers:refresh', () => call('providers.refresh'))
-  ipcMain.handle('providers:test', (_e, id: string) => call('providers.test', { id }))
-  ipcMain.handle('providers:models', (_e, id: string) => call('providers.models', { id }))
-  ipcMain.handle('providers:setPresets', (_e, id: string, models: string[]) =>
-    call<{ presets: string[]; removed: string[]; skipped: string[] }>('providers.presets.set', { id, models })
+  handle(
+    'notes:write',
+    (_e, ws: string, ref: string, text: string, baseMtime: number): Promise<{ mtime: number }> =>
+      call<{ mtime: number }>('notes.write', { ws, ref, text, baseMtime })
   )
-  ipcMain.handle('providers:addPreset', (_e, id: string, model: string) =>
-    call<{ preset: string; created: boolean }>('providers.preset.add', { id, model })
+  handle('notes:root', (): Promise<string> => call<string>('notes.root'))
+  handle('notes:closed', (_e, ws: string): Promise<{ title: string; file: string }[]> => call<{ title: string; file: string }[]>('notes.closed', { ws }))
+  handle('notes:reopen', (_e, ws: string, file: string): Promise<NoteCard> => call<NoteCard>('notes.reopen', { ws, file }))
+  handle('notes:dir', (_e, ws: string): Promise<string> => call<string>('notes.dir', { ws }))
+  handle('notes:vault', (_e, ws: string): Promise<{ dir: string; vault: string }> => call<{ dir: string; vault: string }>('notes.vault', { ws }))
+  handle('notes:openFolder', async (_e, ws: string): Promise<void> => {
+    const dir = await call<string>('notes.dir', { ws })
+    const err = await shell.openPath(dir)
+    if (err) throw new Error(err)
+  })
+  handle('notes:openObsidian', async (_e, ws: string, file: string): Promise<void> => {
+    const info = await call<{ dir: string; vault: string }>('notes.vault', { ws })
+    if (!info.vault) throw new Error('O Obsidian não foi encontrado para esta pasta de notas.')
+    const target = path.resolve(file)
+    const base = path.resolve(info.dir)
+    const rel = path.relative(base, target)
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || path.extname(target).toLowerCase() !== '.md') {
+      throw new Error('Arquivo de nota inválido.')
+    }
+    await shell.openExternal(`obsidian://open?path=${encodeURIComponent(target)}`)
+  })
+  handle('ws:tidy', (): Promise<{ cards: number; notes: number }> => call<{ cards: number; notes: number }>('tidy'))
+  handle('ws:live', (): Promise<Record<string, number>> => call<Record<string, number>>('ws.live'))
+  handle('usage:get', (): Promise<UsageReport> => call<UsageReport>('usage.get'))
+  handle('usage:setSettings', (_e, s: UsageSettings): Promise<UsageReport> => call<UsageReport>('usage.setSettings', { s }))
+  handle(
+    'providers:list',
+    (): Promise<{ providers: ProviderStatus[]; checkedAt: number }> =>
+      call<{ providers: ProviderStatus[]; checkedAt: number }>('providers.list')
   )
-  ipcMain.handle('providers:key:status', (_e, id: string) => call('providers.key.status', { id }))
-  ipcMain.handle('providers:key:set', (_e, id: string, key: string) => call('providers.key.set', { id, key }))
-  ipcMain.handle('providers:key:rm', (_e, id: string) => call('providers.key.rm', { id }))
-  ipcMain.handle('providers:key:inject', (_e, id: string, on: boolean) => call('providers.key.inject', { id, on }))
+  handle(
+    'providers:refresh',
+    (): Promise<{ providers: ProviderStatus[]; checkedAt: number }> =>
+      call<{ providers: ProviderStatus[]; checkedAt: number }>('providers.refresh')
+  )
+  handle('providers:test', (_e, id: string): Promise<ProviderStatus> => call<ProviderStatus>('providers.test', { id }))
+  handle(
+    'providers:models',
+    (_e, id: string): Promise<{ id: string; models: ProviderModel[] }> => call<{ id: string; models: ProviderModel[] }>('providers.models', { id })
+  )
+  handle(
+    'providers:setPresets',
+    (_e, id: string, models: string[]): Promise<{ presets: string[]; removed: string[]; skipped: string[] }> =>
+      call<{ presets: string[]; removed: string[]; skipped: string[] }>('providers.presets.set', { id, models })
+  )
+  handle(
+    'providers:addPreset',
+    (_e, id: string, model: string): Promise<{ preset: string; created: boolean }> =>
+      call<{ preset: string; created: boolean }>('providers.preset.add', { id, model })
+  )
+  handle(
+    'providers:key:status',
+    (_e, id: string): Promise<ProviderKeyStatus> => call<ProviderKeyStatus>('providers.key.status', { id })
+  )
+  handle(
+    'providers:key:set',
+    (_e, id: string, key: string): Promise<{ saved: boolean; masked: string }> =>
+      call<{ saved: boolean; masked: string }>('providers.key.set', { id, key })
+  )
+  handle(
+    'providers:key:rm',
+    (_e, id: string): Promise<{ saved: boolean }> => call<{ saved: boolean }>('providers.key.rm', { id })
+  )
+  handle(
+    'providers:key:inject',
+    (_e, id: string, on: boolean): Promise<{ id: string; inject: boolean }> =>
+      call<{ id: string; inject: boolean }>('providers.key.inject', { id, on })
+  )
 
   app.whenReady().then(async () => {
     try {
@@ -626,7 +857,7 @@ app.on('before-quit', (e) => {
   }
 })
 
-ipcMain.on('app:flushed', () => {
+on('app:flushed', () => {
   flushed = true
   if (quitTimer) {
     clearTimeout(quitTimer)

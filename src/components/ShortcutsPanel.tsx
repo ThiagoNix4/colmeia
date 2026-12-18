@@ -8,10 +8,10 @@ const GROUPS: Group[] = [
   {
     title: 'Geral',
     items: [
-      { keys: ['Ctrl', '1'], label: 'Abrir o canvas' },
+      { keys: ['Ctrl', '1'], label: 'Abrir o quadro' },
       { keys: ['Ctrl', '2'], label: 'Abrir o Modo Chat' },
       { keys: ['?'], label: 'Mostrar os atalhos de teclado' },
-      { keys: ['Esc'], label: 'Sair do modo de criar link no canvas' }
+      { keys: ['Esc'], label: 'Sair do modo de criar link no quadro' }
     ]
   },
   {
@@ -35,14 +35,17 @@ const GROUPS: Group[] = [
     ]
   },
   {
-    title: 'Canvas',
+    title: 'Quadro',
     items: [
-      { keys: ['Delete'], label: 'Fechar o card ou a nota selecionada' },
-      { keys: ['Backspace'], label: 'Fechar o card ou a nota selecionada' },
-      { keys: ['Enter'], label: 'Enviar a mensagem da barra de broadcast' },
-      { keys: ['Shift', 'Enter'], label: 'Quebrar linha na barra de broadcast' },
-      { keys: ['Ctrl', 'roda do mouse'], label: 'Dar zoom no canvas' },
-      { keys: ['Botão do meio', 'arrastar'], label: 'Mover o canvas' }
+      { keys: ['F2'], label: 'Renomear o cartão ou a nota selecionada' },
+      { keys: ['Esc'], label: 'Parar os agentes selecionados (Esc no Claude/opencode, Ctrl+C nos demais)' },
+      { keys: ['Delete'], label: 'Fechar o cartão ou a nota selecionada' },
+      { keys: ['Backspace'], label: 'Fechar o cartão ou a nota selecionada' },
+      { keys: ['Enter'], label: 'Enviar a mensagem para vários agentes' },
+      { keys: ['Shift', 'Enter'], label: 'Quebrar linha na mensagem para vários agentes' },
+      { keys: ['Botão direito'], label: 'Abrir o menu do cartão, da nota, do link ou do quadro' },
+      { keys: ['Ctrl', 'roda do mouse'], label: 'Dar zoom no quadro' },
+      { keys: ['Botão do meio', 'arrastar'], label: 'Mover o quadro' }
     ]
   },
   {

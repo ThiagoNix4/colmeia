@@ -1,20 +1,16 @@
 import { useEffect, useRef } from 'react'
 import { useStore } from '../store'
-import { confirmedDelete } from '../cardActions'
 import { answerConfirm } from '../confirm'
 
-/** Diálogos do app (no tema): exclusão de agente e confirmações em geral. Montado uma vez no App. */
+/** Diálogos de confirmação do app (no tema). Montado uma vez no App. */
 export default function ConfirmHost() {
-  const deleteAsk = useStore((s) => s.deleteAsk)
   const confirmAsk = useStore((s) => s.confirmAsk)
-  const open = !!(deleteAsk || confirmAsk)
+  const open = !!confirmAsk
   const cancel = useRef<HTMLButtonElement>(null)
   const box = useRef<HTMLDivElement>(null)
 
   const cancelDialog = () => {
-    const st = useStore.getState()
-    if (st.deleteAsk) st.set({ deleteAsk: null })
-    else answerConfirm(false)
+    answerConfirm(false)
   }
 
   useEffect(() => {
@@ -51,17 +47,14 @@ export default function ConfirmHost() {
   }, [open])
 
   if (!open) return null
-  const title = deleteAsk ? `Excluir "${deleteAsk.title}"?` : confirmAsk!.title
-  const body = deleteAsk
-    ? 'O agente e o terminal dele serão fechados. Isso não pode ser desfeito.'
-    : confirmAsk!.body
-  const confirmLabel = deleteAsk ? 'Excluir' : confirmAsk!.confirmLabel ?? 'Confirmar'
-  const cancelLabel = deleteAsk ? 'Cancelar' : confirmAsk!.cancelLabel ?? 'Cancelar'
-  const danger = deleteAsk ? true : !!confirmAsk!.danger
+  const title = confirmAsk!.title
+  const body = confirmAsk!.body
+  const confirmLabel = confirmAsk!.confirmLabel ?? 'Confirmar'
+  const cancelLabel = confirmAsk!.cancelLabel ?? 'Cancelar'
+  const danger = !!confirmAsk!.danger
 
   const confirm = () => {
-    if (deleteAsk) confirmedDelete(deleteAsk.id)
-    else answerConfirm(true)
+    answerConfirm(true)
   }
 
   return (

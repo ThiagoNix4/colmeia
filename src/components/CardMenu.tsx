@@ -1,13 +1,13 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import { agentStatusOf, CARD_H, CARD_W, cleanCardTitle, uniqueTitle, useStore } from '../store'
-import { hibernateCard, requestDelete, restartCard, wakeCard } from '../cardActions'
-import { CLAUDE_MODELS, KIND_LABEL, cardKind } from './chatUtil'
-import { loadProviderModels, modelSwitchUnavailableReason, type ModelOption } from './modelSwitch'
-import { Check, Copy, CopyPlus, Crosshair, Eraser, Link, MessagesSquare, Moon, Pencil, RotateCw, Settings2, Sparkles, Sun, Trash2 } from './icons'
+import { agentStatusOf, useStore } from '../store'
+import { duplicateCard, hibernateCard, requestDelete, restartCard, stopCard, wakeCard } from '../cardActions'
+import { cardKind } from './chatUtil'
+import { Check, Copy, CopyPlus, Crosshair, Eraser, Link, MessagesSquare, Moon, Pencil, RotateCw, Settings2, Sparkles, Square, Sun, Trash2 } from './icons'
 import { useMenuNav } from './menuNav'
 import { askConfirm } from '../confirm'
 import { toast } from '../toast'
 import { errorText } from '../errors'
+import { sendErrorText } from '../sendErrors'
 
 interface Props {
   id: string
@@ -31,34 +31,8 @@ function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: Props) {
   const resumable = kind === 'claude' || kind === 'opencode'
   const canEditAgent = !!preset && (!preset.builtin || !!preset.configurable)
   const showModelMenu = kind === 'claude' || kind === 'opencode' || kind === 'codex' || kind === 'gemini'
-  const [models, setModels] = useState(false)
-  const [providerModels, setProviderModels] = useState<ModelOption[]>([])
-  const [modelsLoading, setModelsLoading] = useState(false)
-  const [modelsError, setModelsError] = useState('')
   const [pos, setPos] = useState({ left: x, top: y })
   useMenuNav(ref, onClose)
-
-  useEffect(() => {
-    if (!models || isClaude || !showModelMenu) return
-    let live = true
-    setModelsLoading(true)
-    setModelsError('')
-    loadProviderModels(kind)
-      .then((list) => {
-        if (!live) return
-        setProviderModels(list)
-        setModelsLoading(false)
-      })
-      .catch(() => {
-        if (!live) return
-        setProviderModels([])
-        setModelsLoading(false)
-        setModelsError('falhou')
-      })
-    return () => {
-      live = false
-    }
-  }, [models, isClaude, showModelMenu, kind])
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -73,7 +47,7 @@ function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: Props) {
     const r = ref.current?.getBoundingClientRect()
     if (!r) return
     setPos({ left: Math.max(8, Math.min(x, window.innerWidth - r.width - 8)), top: Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) })
-  }, [x, y, models])
+  }, [x, y])
 
   if (!node || node.type !== 'terminal') return null
   const status = liveStatus
@@ -84,49 +58,25 @@ function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: Props) {
   }
 
   const duplicate = async () => {
-    const st = useStore.getState()
-    const n = st.nodes.find((x) => x.id === id)
-    if (!n || n.type !== 'terminal') return
     try {
-      const newId = await window.canvas.app.newId()
-      const titles = useStore.getState().nodes.map((x) => x.data.title)
-      const base = cleanCardTitle(n.data.title, id)
-      const title = uniqueTitle(`${base} (cópia)`, titles)
-      const w = n.width ?? n.measured?.width ?? CARD_W
-      const h = n.height ?? n.measured?.height ?? CARD_H
-      const nodes = useStore.getState().nodes
-      const overlaps = (p: { x: number; y: number }) =>
-        nodes.some((m) => {
-          const mw = m.width ?? m.measured?.width ?? CARD_W
-          const mh = m.height ?? m.measured?.height ?? CARD_H
-          return p.x < m.position.x + mw + 24 && p.x + w + 24 > m.position.x && p.y < m.position.y + mh + 24 && p.y + h + 24 > m.position.y
-        })
-      let pos = { x: n.position.x + w + 24, y: n.position.y }
-      for (let i = 0; overlaps(pos) && i < 20; i++) pos = { x: n.position.x + w + 24, y: pos.y + h + 24 }
-      useStore.getState().addCard(
-        {
-          id: newId,
-          preset: n.data.preset,
-          title,
-          cwd: n.data.cwd,
-          ...(n.data.model ? { model: n.data.model } : {}),
-          ...(n.data.noHibernate ? { noHibernate: true } : {})
-        },
-        pos,
-        { width: w, height: h }
-      )
-      window.dispatchEvent(new CustomEvent('colmeia:reveal-node', { detail: { id: newId } }))
+      await duplicateCard(id)
     } catch (err) {
       toast.erro(`Não consegui duplicar o agente: ${errorText(err)}`)
     }
   }
 
+  const stop = () => {
+    const n = stopCard(id)
+    if (n > 0) toast.ok('Pedido de parada enviado.')
+    else toast.info('Este agente não está rodando agora.')
+  }
+
   const copyId = async () => {
     try {
       await navigator.clipboard.writeText(id)
-      toast.ok('ID copiado')
+      toast.ok('Código copiado')
     } catch (err) {
-      toast.erro(`Não consegui copiar o ID: ${errorText(err)}`)
+      toast.erro(`Não consegui copiar o código: ${errorText(err)}`)
     }
   }
 
@@ -149,19 +99,12 @@ function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: Props) {
       if (!Array.isArray(sent) || !sent.includes(id)) toast.erro('Não consegui limpar a conversa: o agente não está disponível.')
       else toast.ok('Conversa limpa')
     } catch (err) {
-      toast.erro(`Não consegui limpar a conversa: ${errorText(err)}`)
+      toast.erro(`Não consegui limpar a conversa: ${sendErrorText(err)}`)
     }
   }
 
-  const activeModel = node.data.model ?? preset?.model ?? (isClaude ? 'default' : '')
-  const modelOptions = isClaude
-    ? CLAUDE_MODELS
-    : providerModels.length
-      ? providerModels
-      : activeModel
-        ? [{ id: activeModel, name: activeModel }]
-        : []
-  const unavailable = isClaude ? '' : modelSwitchUnavailableReason(kind)
+  const modelBusy = status === 'working' || status === 'waiting' || status === 'waking'
+  const canStop = status === 'alive' || status === 'working' || status === 'waiting'
 
   return (
     <div
@@ -190,67 +133,34 @@ function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: Props) {
         <CopyPlus size={14} /> Duplicar agente
       </button>
       <button role="menuitem" onClick={act(() => void copyId())}>
-        <Copy size={14} /> Copiar ID
+        <Copy size={14} /> Copiar código
       </button>
       <div className="menu-sep" role="separator" />
+      {canStop && (
+        <button role="menuitem" onClick={act(stop)} title="Pedir para o agente parar (Esc ou Ctrl+C conforme o provedor)">
+          <Square size={14} /> Parar
+        </button>
+      )}
       {showModelMenu && status !== 'exited' && (
-        <>
-          <button
-            role="menuitem"
-            onClick={() => setModels((m) => !m)}
-            className={models ? 'open' : ''}
-            aria-haspopup="menu"
-            aria-expanded={models}
-            title={!isClaude ? unavailable : undefined}
-          >
-            <Sparkles size={14} /> Trocar modelo
-          </button>
-          {models && (
-            isClaude ? (
-              <div className="menu-sub" role="group" aria-label="Modelos do Claude">
-                {CLAUDE_MODELS.map((m) => (
-                  <button
-                    key={m.id}
-                    role="menuitem"
-                    onClick={act(() => {
-                      void window.canvas.pty
-                        .send([id], `/model ${m.id}`)
-                        .then((sent) => {
-                          if (!Array.isArray(sent) || !sent.includes(id)) {
-                            toast.erro('Não consegui trocar o modelo: o agente não está disponível.')
-                          }
-                        })
-                        .catch((err) => {
-                          toast.erro(`Não consegui trocar o modelo: ${errorText(err)}`)
-                        })
-                    })}
-                  >
-                    <Check size={13} className={activeModel === m.id ? 'menu-ico-on' : 'menu-ico-off'} />
-                    {m.name}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <div className="menu-sub" role="group" aria-label={`Modelos de ${KIND_LABEL[kind]}`}>
-                {modelsLoading && <span className="menu-note">Carregando modelos…</span>}
-                {!modelsLoading && modelsError && <span className="menu-note">Não consegui carregar os modelos.</span>}
-                {!modelsLoading && !modelsError && modelOptions.length === 0 && (
-                  <span className="menu-note">Nenhum modelo listado pelo daemon.</span>
-                )}
-                {!modelsLoading &&
-                  modelOptions.map((m) => (
-                    <span key={m.id} className="menu-item-disabled" title={unavailable}>
-                      <button role="menuitem" disabled title={unavailable}>
-                        <Check size={13} className={activeModel === m.id ? 'menu-ico-on' : 'menu-ico-off'} />
-                        {m.name}
-                      </button>
-                    </span>
-                  ))}
-                <span className="menu-note menu-note-warn">{unavailable}</span>
-              </div>
+        <button
+          role="menuitem"
+          disabled={modelBusy}
+          onClick={act(() => {
+            const r = ref.current?.getBoundingClientRect()
+            window.dispatchEvent(
+              new CustomEvent('colmeia:open-model-picker', {
+                detail: { id, x: r ? r.left : x, y: r ? r.top : y }
+              })
             )
-          )}
-        </>
+          })}
+          title={
+            modelBusy
+              ? 'Espere o agente terminar para trocar o modelo'
+              : 'Modelo, esforço e velocidade (trocar de provedor cria um novo cartão)'
+          }
+        >
+          <Sparkles size={14} /> Modelo e esforço
+        </button>
       )}
       {isClaude && status !== 'exited' && (
         <button role="menuitem" onClick={act(() => void clearConversation())}>
@@ -299,7 +209,7 @@ function CardMenu({ id, x, y, onClose, onRename, onOpenCanvas }: Props) {
       </button>
       {onOpenCanvas && (
         <button role="menuitem" onClick={act(onOpenCanvas)}>
-          <Crosshair size={14} /> Ver no canvas
+          <Crosshair size={14} /> Ver no quadro
         </button>
       )}
       <button

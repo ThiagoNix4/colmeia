@@ -21,6 +21,18 @@ import (
 // daReplyRe: respostas de Device Attributes (ESC[?…c / ESC[>…c).
 var daReplyRe = regexp.MustCompile(`\x1b\[[?>][0-9;]*c`)
 
+// ptyListScreen: última classificação da tela por card; evita ReadScreen em todo poll sem saída nova.
+type ptyListScreen struct {
+	created    time.Time
+	lastActive time.Time
+	kind       string
+}
+
+var (
+	ptyListMu    sync.Mutex
+	ptyListCache = map[*Server]map[string]ptyListScreen{}
+)
+
 // handle: ui.* só para conexões anexadas; o resto passa por caller + comandos do CLI.
 func (s *Server) handle(c *conn, cmd string, a Args) (any, error) {
 	switch {
@@ -114,7 +126,7 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 		return s.wsRootCmd("", cmd, a)
 	case "card.hibernate", "card.wake", "hibernate.get", "hibernate.set":
 		return s.hibernateCmd("", cmd, a)
-	case "daemon.keep.get", "daemon.keep.set":
+	case "daemon.keep.get", "daemon.keep.set", "daemon.keep.session":
 		return s.keepCmd("", cmd, a)
 	case "daemon.quit":
 		return s.quitCmd()
@@ -130,6 +142,12 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 			return nil, err
 		}
 		s.mu.Lock()
+		if m := strings.TrimSpace(in.Model); m != "" {
+			s.cardModel[in.ID] = m
+		}
+		if e := strings.TrimSpace(in.Effort); e != "" {
+			s.cardEffort[in.ID] = e
+		}
 		in.NewCard = s.newCards[in.ID]
 		if in.NewCard {
 			delete(s.newCards, in.ID)
@@ -137,8 +155,9 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 		s.mu.Unlock()
 		// pty vivo (e não obsoleto): só anexa, sem remontar comando/servidor/sessão a cada remount
 		req := term.SpawnReq{ID: in.ID, Cols: in.Cols, Rows: in.Rows}
+		warning := ""
 		if cur, ok := t.Get(in.ID); !ok || !cur.Alive || (in.FreshBefore > 0 && cur.Created.Before(time.UnixMilli(in.FreshBefore))) {
-			req = s.buildSpawn(in)
+			req, warning = s.buildSpawnWarn(in)
 		} else if in.FreshBefore > 0 {
 			req.FreshBefore = time.UnixMilli(in.FreshBefore)
 		}
@@ -155,14 +174,60 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 			s.cardWs[in.ID] = s.curWs
 		}
 		s.mu.Unlock()
-		return Args{"replay": stripTermQueries(replay), "offset": info.Offset, "info": toCard(info)}, nil
+		res := Args{"replay": stripTermQueries(replay), "offset": info.Offset, "info": toCard(info)}
+		if warning != "" {
+			res["warning"] = warning
+		}
+		return res, nil
 	case "pty.restart":
 		// remonta o comando: a sessão do agente pode já existir (--session-id → --resume)
+		model, _ := a["model"].(string)
+		model = strings.TrimSpace(model)
+		effort, _ := a["effort"].(string)
+		effort = strings.TrimSpace(effort)
+		if model != "" && !modelOK.MatchString(model) {
+			return nil, errors.New("modelo inválido")
+		}
+		if effort != "" && !validEffort(effort) {
+			return nil, errors.New("esforço inválido")
+		}
 		if info, ok := t.Get(id); ok && info.Preset != "" {
-			if err := s.checkPresetModel(info.Preset, ""); err != nil {
+			if err := s.checkPresetModel(info.Preset, model); err != nil {
 				return nil, err
 			}
-			return nil, t.RestartWith(s.buildSpawn(spawnIn{ID: id, Preset: info.Preset, Title: info.Title, Cwd: info.Cwd}))
+			// preserva o modelo/esforço atuais quando o restart não pede troca
+			if model == "" {
+				s.mu.Lock()
+				model = s.cardModel[id]
+				s.mu.Unlock()
+				if model == "" {
+					model = store.CardModel(id)
+				}
+			}
+			if effort == "" {
+				s.mu.Lock()
+				effort = s.cardEffort[id]
+				s.mu.Unlock()
+				if effort == "" {
+					effort = store.CardEffort(id)
+				}
+			}
+			req, warning := s.buildSpawnWarn(spawnIn{ID: id, Preset: info.Preset, Title: info.Title, Cwd: info.Cwd, Model: model, Effort: effort})
+			if err := t.RestartWith(req); err != nil {
+				return nil, err
+			}
+			s.mu.Lock()
+			if model != "" {
+				s.cardModel[id] = model
+			}
+			if effort != "" {
+				s.cardEffort[id] = effort
+			}
+			s.mu.Unlock()
+			if warning != "" {
+				return Args{"warning": warning}, nil
+			}
+			return nil, nil
 		}
 		return nil, t.Restart(id)
 	case "pty.write":
@@ -187,13 +252,17 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 			s.queueWrite(id, []byte(data)) // acorda fora da fila ordenada da conexão
 			return nil, nil
 		}
-		_ = t.Write(id, []byte(data))
+		if err := t.Write(id, []byte(data)); err != nil {
+			return nil, err
+		}
 		return nil, nil
 	case "pty.resize":
 		t.Resize(id, int(numArg(a, "cols", 0)), int(numArg(a, "rows", 0)))
 		return nil, nil
 	case "pty.kill":
-		_ = t.Kill(id)
+		if err := t.Kill(id); err != nil {
+			return nil, err
+		}
 		return nil, nil
 	case "pty.detachAll":
 		for _, i := range t.List() {
@@ -213,36 +282,108 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 		var p struct {
 			Title *string `json:"title"`
 		}
-		_ = decode(a["patch"], &p)
+		if err := decode(a["patch"], &p); err != nil {
+			return nil, errors.New("pty.setMeta: título inválido")
+		}
 		if p.Title != nil {
 			t.SetMeta(id, *p.Title)
 		}
 		return nil, nil
 	case "pty.send":
 		text, _ := a["text"].(string)
-		w := waker{s.cfg.Term, s}
-		out := []string{}
+		ids := []string{}
 		if arr, ok := a["ids"].([]any); ok {
 			for _, v := range arr {
-				x, ok := v.(string)
-				if !ok {
-					continue
-				}
-				if info, found := s.cfg.Term.Get(x); found && info.Hibernated {
-					go func(id string) { _ = w.sendErr(id, text, true) }(x) // acorda em segundo plano; não trava a conexão
-					out = append(out, x)
-					continue
-				}
-				if w.sendErr(x, text, true) == nil {
-					out = append(out, x)
+				if x, ok := v.(string); ok {
+					ids = append(ids, x)
 				}
 			}
 		}
-		return out, nil
+		// como o send/broadcast da CLI: não digita texto+Enter em cima de diálogo de confiança/menu aberto.
+		// Lote: card bloqueado não derruba os saudáveis; devolve enviados e bloqueados por id.
+		w := waker{s.cfg.Term, s}
+		sent := []string{}
+		blocked := []Args{}
+		for _, x := range ids {
+			info, found := t.Get(x)
+			if !found || !info.Alive && !info.Hibernated {
+				blocked = append(blocked, Args{"id": x, "error": "card encerrado"})
+				continue
+			}
+			if info.Hibernated {
+				go func(id string) { _ = w.sendErr(id, text, true) }(x) // acorda em segundo plano; não trava a conexão
+				sent = append(sent, x)
+				continue
+			}
+			if err := trustBlocked(t, x); err != nil {
+				entry := Args{"id": x, "error": err.Error()}
+				if code := errorCode(err); code != "" {
+					entry["code"] = code
+				}
+				blocked = append(blocked, entry)
+				continue
+			}
+			if err := w.sendErr(x, text, true); err != nil {
+				entry := Args{"id": x, "error": err.Error()}
+				if code := errorCode(err); code != "" {
+					entry["code"] = code
+				}
+				blocked = append(blocked, entry)
+				continue
+			}
+			sent = append(sent, x)
+		}
+		return Args{"sent": sent, "blocked": blocked}, nil
 	case "pty.list":
-		return s.cards(false), nil
+		infos := s.visibleInfos(false)
+		out := make([]cardInfo, 0, len(infos))
+		ptyListMu.Lock()
+		defer ptyListMu.Unlock()
+		cache := ptyListCache[s]
+		if cache == nil {
+			cache = map[string]ptyListScreen{}
+			ptyListCache[s] = cache
+		}
+		seen := make(map[string]bool, len(infos))
+		for _, i := range infos {
+			c := toCard(i)
+			if i.Alive && !i.Hibernated {
+				seen[i.ID] = true
+				e, ok := cache[i.ID]
+				// só relê a tela quando o card nasceu de novo ou teve saída/entrada nova
+				if !ok || !e.created.Equal(i.Created) || !e.lastActive.Equal(i.LastActive) {
+					kind := ""
+					if screen, err := t.ReadScreen(i.ID); err == nil {
+						if trustDialog(screen) {
+							kind = "trust"
+						} else if openMenu(screen) != "" {
+							kind = "menu"
+						} else if _, _, ok := screenPrompt(screen); ok {
+							kind = "permission"
+						}
+					}
+					e = ptyListScreen{created: i.Created, lastActive: i.LastActive, kind: kind}
+					cache[i.ID] = e
+				}
+				if e.kind != "" {
+					c.Waiting, c.WaitingKind = true, e.kind
+				}
+			} else {
+				delete(cache, i.ID)
+			}
+			out = append(out, c)
+		}
+		for id := range cache {
+			if !seen[id] {
+				delete(cache, id)
+			}
+		}
+		return out, nil
 	case "app.newId":
-		id := newCardID()
+		id, err := newCardID()
+		if err != nil {
+			return nil, err
+		}
 		s.mu.Lock()
 		if s.newCards == nil {
 			s.newCards = map[string]bool{}
@@ -305,12 +446,50 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 		if err := store.SaveWorkspace(w); err != nil {
 			return nil, err
 		}
+		pruneCardFallbacks()
 		s.watch.Watch(cur)
 		return nil, nil
 	case "ws.delete":
 		name, _ := a["name"].(string)
-		store.DeleteWorkspace(name)
+		if name == "" {
+			return nil, errors.New("parâmetro obrigatório: name")
+		}
+		s.mu.Lock()
+		var killIDs []string
+		for id, w := range s.cardWs {
+			if w == name {
+				killIDs = append(killIDs, id)
+			}
+		}
+		wasCur := s.curWs == name
+		s.mu.Unlock()
+		if err := store.DeleteWorkspace(name); err != nil {
+			return nil, err
+		}
 		notes.DeleteWorkspace(name)
+		pruneCardFallbacks()
+		s.mu.Lock()
+		for _, id := range killIDs {
+			delete(s.cardWs, id)
+		}
+		s.mu.Unlock()
+		for _, id := range killIDs {
+			_ = t.Kill(id)
+		}
+		if wasCur { // o workspace ativo sumiu: passa para outro (ou o padrão)
+			next := ""
+			if names := store.ListWorkspaces(); len(names) > 0 {
+				next = names[0]
+			}
+			w := store.LoadWorkspace(next)
+			s.mu.Lock()
+			s.curWs, s.curCwd = store.WorkspaceName(w), store.WorkspaceRoot(w)
+			cur := s.curWs
+			s.mu.Unlock()
+			s.syncCards(cur, w)
+			links.SetEdges(links.FromStore(store.EdgesOf(w)))
+			s.watch.Watch(cur)
+		}
 		return nil, nil
 	case "ws.rename":
 		from, _ := a["from"].(string)
@@ -337,8 +516,10 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 		return name, nil
 	case "links.set":
 		var list []links.Edge
-		if raw, ok := a["edges"].([]any); ok {
-			_ = decode(raw, &list)
+		if v, ok := a["edges"]; ok && v != nil {
+			if err := decode(v, &list); err != nil {
+				return nil, errors.New("links.set: arestas inválidas")
+			}
 		}
 		s.edges.Set(s.cfg.Term, s.workspace(), list)
 		return nil, nil
@@ -379,6 +560,30 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 		return Args{"mtime": m}, nil
 	case "notes.root":
 		return notes.Root(), nil
+	case "notes.closed":
+		return notes.Closed(ws), nil
+	case "notes.reopen":
+		file, _ := a["file"].(string)
+		return notes.Reopen(ws, file)
+	case "notes.dir":
+		return notes.NoteDir(ws), nil
+	case "notes.vault":
+		return Args{"dir": notes.NoteDir(ws), "vault": notes.ObsidianVault()}, nil
+	case "ws.live":
+		s.mu.Lock()
+		counts := map[string]int{}
+		for _, i := range s.cfg.Term.List() {
+			if !i.Alive || i.Hibernated {
+				continue
+			}
+			w := s.cardWs[i.ID]
+			if w == "" {
+				w = s.curWs
+			}
+			counts[w]++
+		}
+		s.mu.Unlock()
+		return counts, nil
 	case "ws.policy":
 		name, _ := a["name"].(string)
 		if v, ok := a["set"].(string); ok {

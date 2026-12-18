@@ -6,17 +6,19 @@ import { ChevronDown, Pencil, Plus, Trash2 } from './icons'
 import { ProviderIcon } from './ProviderIcon'
 import { toast } from '../toast'
 import { errorText } from '../errors'
+import { askConfirm } from '../confirm'
+import './AgentStatus.css'
 
 interface Props {
-  onNewCard: (presetId: string) => void
+  onNewCard: (presetId: string, opts?: { linkTo?: string }) => void
 }
 
 const TOOLS: { id: AgentTool; label: string; bin: string; flag: string; example: string; help?: string }[] = [
-  { id: 'claude', label: 'Claude Code', bin: 'claude', flag: '--model', example: 'sonnet, opus, haiku' },
+  { id: 'claude', label: 'Claude Code', bin: 'claude', flag: '--model', example: 'fable, opus, sonnet, haiku' },
   { id: 'opencode', label: 'opencode', bin: 'opencode', flag: '-m', example: 'opencode/big-pickle',
-    help: 'Formato provedor/modelo, nome exato de `opencode models`. Ex.: opencode/big-pickle (OpenCode Zen, normal/grátis) e opencode-go/kimi-k3 (plano OpenCode Go).' },
+    help: 'Nome exato do modelo no formato provedor/modelo. Ex.: opencode/big-pickle (OpenCode Zen, grátis) ou opencode-go/kimi-k3 (plano OpenCode Go).' },
   { id: 'codex', label: 'Codex', bin: 'codex', flag: '-m', example: 'gpt-5-codex' },
-  { id: 'gemini', label: 'Gemini CLI', bin: 'gemini', flag: '-m', example: 'gemini-2.5-pro' },
+  { id: 'gemini', label: 'Gemini', bin: 'gemini', flag: '-m', example: 'gemini-2.5-pro' },
   { id: 'custom', label: 'Personalizado', bin: '', flag: '', example: '' }
 ]
 const COLORS = ['#e8b04a', '#98c379', '#61afef', '#c678dd', '#e06c75', '#56b6c2', '#d19a66', '#abb2bf']
@@ -61,7 +63,7 @@ const managerPreview = (tool: AgentTool, model: string) => {
 
 // opencode só aceita provider/modelo[#variante] (vazio = padrão do opencode)
 const validOcModel = (m: string) => !m.trim() || /^[^/\s#]+\/[^\s#]+(#\S+)?$/.test(m.trim())
-const OC_MODEL_MSG = 'Modelo opencode deve ser provider/modelo (ex.: opencode-go/gpt-6-luna). Escolha na lista.'
+const OC_MODEL_MSG = 'No opencode, escolha um modelo da lista (ou use o formato provedor/modelo, ex.: opencode-go/gpt-6-luna).'
 
 const emptyDraft = (): Draft => ({
   id: null, label: '', tool: 'claude', model: '', command: buildCommand('claude', '', true), color: COLORS[0], keepShell: true, rules: true, manual: false, args: ''
@@ -79,8 +81,8 @@ const PROVIDER_NAME: Record<string, string> = { claude: 'Claude', opencode: 'ope
 
 /** Subtítulo amigável (nunca o comando cru, que fica só no diálogo de edição). */
 function subtitle(p: Preset): string {
-  if (p.id === 'shell') return 'Terminal (shell puro)'
-  if (p.id === 'claude-manager') return 'Gerente · coordena os outros cards'
+  if (p.id === 'shell') return 'Terminal simples'
+  if (p.id === 'claude-manager') return 'Gerente · coordena os outros cartões'
   if (p.id === 'claude-reviewer') return 'Revisor · revisa o trabalho'
   if (p.hub) {
     const m = p.model ?? ''
@@ -91,20 +93,20 @@ function subtitle(p: Preset): string {
   }
   if (p.tool && p.model) return `${PROVIDER_NAME[p.tool] ?? toolLabel(p.tool)} · ${p.model}`
   if (p.tool) return PROVIDER_NAME[p.tool] ?? toolLabel(p.tool)
-  return 'Terminal (shell puro)'
+  return 'Terminal simples'
 }
 
 /** Tooltip amigável do preset: descrição + ferramenta + modelo (nunca o comando cru). */
 function friendlyTip(p: Preset): string {
   const desc =
     p.id === 'shell'
-      ? 'Terminal (shell puro)'
+      ? 'Terminal simples'
       : p.id === 'claude-manager'
-        ? 'Gerente · coordena os outros cards'
+        ? 'Gerente · coordena os outros cartões'
         : p.id === 'claude-reviewer'
           ? 'Revisor · revisa o trabalho'
           : p.hub
-            ? `Agente do hub · ${subtitle(p)}`
+            ? `Agente pronto · ${subtitle(p)}`
             : p.label
   const lines = [desc]
   if (p.tool && p.tool !== 'custom') {
@@ -123,6 +125,13 @@ export default function AgentsMenu({ onNewCard }: Props) {
   const [error, setError] = useState('')
   const root = useRef<HTMLDivElement>(null)
   const hasDraft = draft !== null
+  // Gerente selecionado no canvas: oferece ligar o novo agente a ele
+  const managerId = useStore((s) => {
+    const n = s.nodes.find((x) => x.type === 'terminal' && x.selected && x.data.preset === 'claude-manager')
+    return n?.id ?? ''
+  })
+  const managerTitle = useStore((s) => s.nodes.find((x) => x.id === managerId)?.data.title ?? 'Gerente')
+  const [linkMgr, setLinkMgr] = useState(true)
 
   // o estado vazio do canvas abre este menu
   useEffect(() => {
@@ -280,11 +289,25 @@ export default function AgentsMenu({ onNewCard }: Props) {
   const remove = async (id: string) => {
     setConfirmId(null)
     setError('')
+    const using = useStore
+      .getState()
+      .nodes.filter((n) => n.type === 'terminal' && n.data.preset === id)
+      .map((n) => n.data.title)
+    if (using.length) {
+      const ok = await askConfirm({
+        title: 'Excluir agente em uso?',
+        body: `Estes cartões usam este agente: ${using.join(', ')}.\n\nEle será removido dos agentes salvos. Os cartões continuam com o último comando salvo, mas não aparecem mais como agentes salvos.`,
+        confirmLabel: 'Excluir',
+        danger: true
+      })
+      if (!ok) return
+    }
     await persist([...cfg, ...mine.filter((p) => p.id !== id)])
   }
 
   const launch = (id: string) => {
-    onNewCard(id)
+    if (id !== 'claude-manager' && linkMgr && managerId) onNewCard(id, { linkTo: managerId })
+    else onNewCard(id)
     close(true)
   }
 
@@ -299,7 +322,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
       ) : (
         <>
           <button className="agent-main" onClick={() => launch(p.id)} title={friendlyTip(p)}>
-            <ProviderIcon id={p.tool ?? 'shell'} size={20} />
+            <ProviderIcon id={p.tool ?? 'shell'} model={p.model} size={20} />
             <span className="agent-text">
               <span className="agent-name">{p.label}</span>
               <span className="agent-sub">{subtitle(p)}</span>
@@ -355,6 +378,12 @@ export default function AgentsMenu({ onNewCard }: Props) {
       </button>
       {open && (
         <div className={`pop agents-pop${picker ? ' ap-pop' : ''}`}>
+          {managerId && !draft && (
+            <label className="agents-link-mgr" title="O novo agente vai receber comandos deste Gerente">
+              <input type="checkbox" checked={linkMgr} onChange={(e) => setLinkMgr(e.target.checked)} />
+              <span>Ligar ao Gerente «{managerTitle}»</span>
+            </label>
+          )}
           {picker ? (
             <AgentPicker
               onNewCard={launch}
@@ -409,11 +438,11 @@ export default function AgentsMenu({ onNewCard }: Props) {
               {draft.tool === 'claude' && !draft.builtin && (
                 <label className="check">
                   <input type="checkbox" checked={draft.rules} onChange={(e) => patch({ rules: e.target.checked })} />
-                  Regras do Colmeia (economia de token)
+                  Regras do Colmeia (economiza créditos)
                 </label>
               )}
               {draft.builtin && (
-                <label>Argumentos extras
+                <label>Opções extras
                   <input value={draft.args} placeholder="--flag valor" onChange={(e) => patch({ args: e.target.value })} />
                 </label>
               )}
@@ -428,7 +457,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
               </div>}
               {!draft.builtin && <label className="check">
                 <input type="checkbox" checked={draft.keepShell} onChange={(e) => patch({ keepShell: e.target.checked })} />
-                manter shell ao sair
+                manter o terminal aberto ao sair
               </label>}
               {error && <div className="agent-error">{error}</div>}
               <div className="agent-form-actions">

@@ -132,6 +132,29 @@ func TestCardModelPersisted(t *testing.T) {
 	}
 }
 
+func TestCardEffortPersisted(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	ws := Workspace{"name": "m", "cwd": "/x", "edges": []any{}, "cards": []any{
+		map[string]any{"id": "c1", "preset": "claude", "effort": " xhigh "},
+		map[string]any{"id": "c2", "preset": "claude"},
+	}}
+	if err := SaveWorkspace(ws); err != nil {
+		t.Fatal(err)
+	}
+	if got := CardEffort("c1"); got != "xhigh" {
+		t.Fatalf("c1=%q", got)
+	}
+	if got := CardEffort("c2"); got != "" {
+		t.Fatalf("c2=%q", got)
+	}
+	if got := CardEffort("nope"); got != "" {
+		t.Fatalf("nope=%q", got)
+	}
+}
+
 func TestWorkspaceRootFallback(t *testing.T) {
 	if WorkspaceRoot(Workspace{"cwd": "/c", "root": "/r"}) != "/r" || WorkspaceRoot(Workspace{"cwd": "/c"}) != "/c" || WorkspaceRoot(Workspace{}) != "" {
 		t.Fatal("ordem root > cwd > vazio")

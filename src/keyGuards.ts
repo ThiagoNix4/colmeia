@@ -18,8 +18,7 @@ export function isInsideXterm(target: EventTarget | null): boolean {
 
 /** Menu, popover ou diálogo aberto: atalhos globais ficam quietos. */
 export function isMenuOrDialogOpen(): boolean {
-  const st = useStore.getState()
-  if (st.confirmAsk || st.deleteAsk) return true
+  if (useStore.getState().confirmAsk) return true
   return !!document.querySelector('.confirm-back, .shortcuts-back, .pop, [role="menu"], [role="dialog"], [role="alertdialog"]')
 }
 

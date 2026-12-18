@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"regexp"
 	"strings"
 	"time"
@@ -22,7 +23,23 @@ var psPromptRe = regexp.MustCompile(`^PS [^>]*>`)
 
 // waitOne espera um card ficar ocioso e classifica: ok | error | exited | timeout.
 func waitOne(t term.Manager, isClaude func(preset string) bool, id string, idle, timeout time.Duration) Args {
-	ok, waited := t.WaitIdle(id, idle, timeout)
+	return waitOneCtx(context.Background(), t, isClaude, id, idle, timeout)
+}
+
+// waitOneCtx: como waitOne, mas cancelável por ctx (wait --any cancela os demais).
+func waitOneCtx(ctx context.Context, t term.Manager, isClaude func(preset string) bool, id string, idle, timeout time.Duration) Args {
+	var ok bool
+	var waited time.Duration
+	if c, supports := t.(interface {
+		WaitIdleContext(context.Context, string, time.Duration, time.Duration) (bool, time.Duration)
+	}); supports {
+		ok, waited = c.WaitIdleContext(ctx, id, idle, timeout)
+	} else {
+		ok, waited = t.WaitIdle(id, idle, timeout)
+	}
+	if ctx.Err() != nil && !ok {
+		return Args{"id": id, "status": "cancelled"}
+	}
 	res := Args{"id": id, "title": id, "seconds": int(waited.Seconds() + 0.5)}
 	info, found := t.Get(id)
 	if found && info.Title != "" {

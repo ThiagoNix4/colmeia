@@ -69,12 +69,13 @@ function SmartEdge(props: EdgeProps) {
 
   return (
     <g onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+      <title>{mode === 'pipe' ? 'Link: comanda o agente e encaminha o resumo' : 'Link: comanda o agente'}</title>
       <BaseEdge id={id} path={path} style={mode === 'pipe' ? { ...style, strokeDasharray: '8 4' } : style} className="hive-edge" />
       <polygon className="hive-cell" points={hex(a.x, a.y, 4)} />
       <polygon className="hive-arrow" points={arrow} />
       {mode === 'pipe' && (
         <text className="hive-label" x={lx} y={ly - 6} textAnchor="middle">
-          RESUMO
+          Resumo
         </text>
       )}
       {pulse && (

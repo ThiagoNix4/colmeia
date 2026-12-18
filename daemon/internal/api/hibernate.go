@@ -328,15 +328,18 @@ func (s *Server) hibernateSweep(min int) {
 	}
 	s.mu.Unlock()
 	infos := t.List()
-	base := s.baseMap()
+	base := s.baseSnapshot()
+	upd := map[string]int{}
 	for _, i := range infos { // baseline de todo agente vivo a cada passe (antes do teste de ociosidade)
 		if i.Alive && !i.Hibernated && s.isAgent(i) {
 			n := t.Descendants(i.ID)
 			if b, ok := base[i.ID]; !ok || n < b {
+				upd[i.ID] = n
 				base[i.ID] = n
 			}
 		}
 	}
+	s.updateBaselines(upd) // escreve no mapa sob s.mu (nunca no ponteiro do mapa)
 	for _, i := range infos {
 		if !i.Alive || i.Hibernated || i.Preset == store.ManagerID || !s.isAgent(i) {
 			continue
@@ -348,7 +351,8 @@ func (s *Server) hibernateSweep(min int) {
 			continue
 		}
 		// guarda: processos novos além do baseline (build longo, servidor) = card ocupado
-		if t.Descendants(i.ID) > base[i.ID] {
+		b, _ := s.baseAt(i.ID)
+		if t.Descendants(i.ID) > b {
 			continue
 		}
 		if err := t.Hibernate(i.ID); err != nil {
@@ -449,7 +453,8 @@ func isResumableAgent(p store.Preset) bool {
 }
 
 // queueWrite: entrada da UI para card hibernado — acorda em segundo plano (sem travar o fluxo
-// ordenado da conexão) e entrega depois, na ordem.
+// ordenado da conexão) e entrega depois, na ordem. Falha ao acordar/escrever descarta a fila
+// e avisa a UI (nada some em silêncio).
 func (s *Server) queueWrite(id string, data []byte) {
 	s.mu.Lock()
 	q, busy := s.wq[id]
@@ -459,7 +464,10 @@ func (s *Server) queueWrite(id string, data []byte) {
 		return
 	}
 	go func() {
-		_ = s.wakeN(id, true)
+		if err := s.wakeN(id, true); err != nil {
+			s.failQueue(id, err)
+			return
+		}
 		for {
 			s.mu.Lock()
 			q := s.wq[id]
@@ -471,20 +479,56 @@ func (s *Server) queueWrite(id string, data []byte) {
 			d := q[0]
 			s.wq[id] = q[1:]
 			s.mu.Unlock()
-			_ = s.cfg.Term.Write(id, d)
+			if err := s.cfg.Term.Write(id, d); err != nil {
+				s.failQueue(id, err)
+				return
+			}
 		}
 	}()
 }
 
+// failQueue: descarta o que estava na fila do card e avisa a UI com o motivo.
+func (s *Server) failQueue(id string, err error) {
+	s.mu.Lock()
+	delete(s.wq, id)
+	s.mu.Unlock()
+	log.Printf("texto digitado em %s não entregue: %v", id, err)
+	s.broadcastUI(Args{"ev": "pty.exit", "id": id, "code": 1, "error": "não consegui entregar o texto digitado: " + err.Error()})
+}
+
 // baseline de processos descendentes por card (guarda contra hibernar durante build longo).
-// map compartilhado: protegido por s.mu em baseMap/setBase/dropBase (sweeper é a única goroutine que itera).
-func (s *Server) baseMap() map[string]int {
+// map protegido por s.mu; nunca devolver o ponteiro do mapa para uso fora do lock.
+func (s *Server) baseSnapshot() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]int, len(s.base))
+	for k, v := range s.base {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Server) updateBaselines(upd map[string]int) {
+	if len(upd) == 0 {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.base == nil {
 		s.base = map[string]int{}
 	}
-	return s.base
+	for id, n := range upd {
+		if b, ok := s.base[id]; !ok || n < b {
+			s.base[id] = n
+		}
+	}
+}
+
+func (s *Server) baseAt(id string) (int, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.base[id]
+	return b, ok
 }
 
 func (s *Server) setBase(id string, n int) {
@@ -505,12 +549,15 @@ func (s *Server) dropBase(id string) {
 // seedBaseLater: baseline de um card recém-criado (antes de qualquer build), se ainda não houver.
 func (s *Server) seedBaseLater(id string) {
 	time.AfterFunc(15*time.Second, func() {
+		n := s.cfg.Term.Descendants(id)
 		s.mu.Lock()
-		_, has := s.base[id]
-		s.mu.Unlock()
-		if !has {
-			s.setBase(id, s.cfg.Term.Descendants(id))
+		if _, has := s.base[id]; !has {
+			if s.base == nil {
+				s.base = map[string]int{}
+			}
+			s.base[id] = n
 		}
+		s.mu.Unlock()
 	})
 }
 

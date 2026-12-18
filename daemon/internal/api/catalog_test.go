@@ -254,7 +254,7 @@ func TestRelabelHubPresets(t *testing.T) {
 	// rótulo editado pelo usuário (não bate com o formato antigo) fica intacto
 	s.mu.Lock()
 	for i := range s.presets {
-		if s.presets[i].ID == "claude-haiku" {
+		if s.presets[i].ID == "hub-claude-haiku" {
 			s.presets[i].Label = "Meu Haiku"
 		}
 	}
@@ -262,13 +262,13 @@ func TestRelabelHubPresets(t *testing.T) {
 
 	s.relabelHubPresets()
 
-	if p := presetByID(t, s, "claude-sonnet"); p.Label != "Claude Sonnet" {
+	if p := presetByID(t, s, "hub-claude-sonnet"); p.Label != "Claude Sonnet" {
 		t.Fatalf("sonnet não migrou: %q", p.Label)
 	}
 	if p := presetByID(t, s, "opencode-opencode-big-pickle"); p.Label != "Big Pickle" {
 		t.Fatalf("big-pickle não migrou: %q", p.Label)
 	}
-	if p := presetByID(t, s, "claude-haiku"); p.Label != "Meu Haiku" {
+	if p := presetByID(t, s, "hub-claude-haiku"); p.Label != "Meu Haiku" {
 		t.Fatalf("rótulo do usuário foi mexido: %q", p.Label)
 	}
 }

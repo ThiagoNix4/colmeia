@@ -1,0 +1,1 @@
+Provider logos (Claude, Codex, Gemini, opencode, DeepSeek) from LobeHub Icons — https://github.com/lobehub/lobe-icons — MIT License, Copyright (c) LobeHub.

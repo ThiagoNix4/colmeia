@@ -4,13 +4,14 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
 import { WebglAddon } from '@xterm/addon-webgl'
-import { freshIds, keyNoticeText, useStore, type CardNode } from '../store'
-import { subscribe } from '../terminalBus'
+import { freshIds, keyNoticeText, useAgentStatus, useStore, type CardNode } from '../store'
+import '../components/AgentStatus.css'
+import { subscribe, subscribeClose, subscribeHibernation, subscribeInfo } from '../terminalBus'
 import Ports from '../components/Ports'
 import { installXtermZoomFix } from '../xtermZoomFix'
 import { patchWebglRenderer } from '../xtermWebglFix'
 import { useMem, fmtMB } from '../memBus'
-import { registerCard } from '../cardActions'
+import { registerCard, type RestartOpts } from '../cardActions'
 import RenameInput from '../components/RenameInput'
 import { AlertTriangle, ChevronDown, ChevronUp, Crosshair, Loader2, Moon, RotateCw, Search, X } from '../components/icons'
 import { ProviderIcon } from '../components/ProviderIcon'
@@ -23,7 +24,7 @@ const CardMem = ({ id }: { id: string }) => {
   const mb = useMem()?.cards[id]
   if (!mb) return null
   return (
-    <span className={`card-mem ${mb >= 1500 ? 'heavy' : ''}`} title="RAM deste card (processo e filhos)">
+    <span className={`card-mem ${mb >= 1500 ? 'heavy' : ''}`} title="Memória usada por este cartão">
       {fmtMB(mb)}
     </span>
   )
@@ -111,27 +112,27 @@ function webglPoolMakeRoom(slot: WebglSlot) {
 }
 
 const THEME = {
-  background: '#12151c',
-  foreground: '#d8dee9',
-  cursor: '#f0c674',
-  cursorAccent: '#12151c',
-  selectionBackground: '#3b4252aa',
-  black: '#2a2f3a',
-  red: '#e06c75',
-  green: '#98c379',
-  yellow: '#e5c07b',
-  blue: '#61afef',
-  magenta: '#c678dd',
-  cyan: '#56b6c2',
-  white: '#d8dee9',
-  brightBlack: '#5c6370',
-  brightRed: '#ff7b86',
-  brightGreen: '#b5e890',
-  brightYellow: '#ffd68a',
-  brightBlue: '#82c4ff',
-  brightMagenta: '#dd9cf0',
-  brightCyan: '#7fd8e3',
-  brightWhite: '#ffffff'
+  background: '#1a1510',
+  foreground: '#d9d2c4',
+  cursor: '#f0b443',
+  cursorAccent: '#1a1510',
+  selectionBackground: '#5c4520aa',
+  black: '#3a3126',
+  red: '#e07a6a',
+  green: '#9cc47f',
+  yellow: '#f0b443',
+  blue: '#8fb8e6',
+  magenta: '#cf8fb8',
+  cyan: '#7fc8c0',
+  white: '#d9d2c4',
+  brightBlack: '#7a6f60',
+  brightRed: '#f29a8c',
+  brightGreen: '#b6d99c',
+  brightYellow: '#ffe0a3',
+  brightBlue: '#a7c9ef',
+  brightMagenta: '#e0a9cc',
+  brightCyan: '#9bdcd4',
+  brightWhite: '#fff7ea'
 }
 
 // WebGL ligado por padrão no card ativo: desenha blocos/box drawing com customGlyphs (sem frestas).
@@ -168,6 +169,7 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
   const conn = useStore((s) => s.conn)
   const chatWaking = useStore((s) => !!s.chatWaking[id])
   const keyNotice = useStore((s) => s.keyStale[id])
+  const liveStatus = useAgentStatus(id)
   const termSettings = useTermSettings()
   const webglOnRef = useRef(termSettings.webgl)
   webglOnRef.current = termSettings.webgl
@@ -221,16 +223,12 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
   const wakeRef = useRef(wake)
   wakeRef.current = wake
 
-  // eventos de hibernação/retomada
-  useEffect(() => {
-    const o1 = window.canvas.pty.onHibernated((cid) => cid === id && patchCard(id, { status: 'hibernated' }))
-    const o2 = window.canvas.pty.onWoke((cid) => cid === id && patchCard(id, { status: 'running' }))
-    return () => {
-      o1()
-      o2()
-    }
+  // eventos de hibernação/retomada (um listener IPC só para todos os cards)
+  useEffect(
+    () => subscribeHibernation(id, () => patchCard(id, { status: 'hibernated' }), () => patchCard(id, { status: 'running' })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id])
+    [id]
+  )
 
   // WebGL no card selecionado (prioridade) e também nos demais enquanto houver vaga no pool;
   // fora do Modo Chat e com colmeia.webgl ligado. O syncWebgl decide se pega/espera vaga.
@@ -392,7 +390,7 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
         void navigator.clipboard
           .readText()
           .then((t) => t && term.paste(t))
-          .catch(() => toast.erro('Não consegui colar do clipboard.'))
+          .catch(() => toast.erro('Não consegui colar da área de transferência.'))
         return false
       }
       return true
@@ -485,12 +483,22 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
             }
           }
           const cur = dataRef.current
-          return window.canvas.pty.ensure({ id, preset: cur.preset, title: cur.title, cwd: cur.cwd, cols: term.cols, rows: term.rows })
+          return window.canvas.pty.ensure({
+            id,
+            preset: cur.preset,
+            title: cur.title,
+            cwd: cur.cwd,
+            ...(cur.model ? { model: cur.model } : {}),
+            ...(cur.effort ? { effort: cur.effort } : {}),
+            cols: term.cols,
+            rows: term.rows
+          })
         })
         .then((res) => {
           ensuring = false
           if (disposed || !res) return
-          const { replay, info } = res
+          const { replay, info, warning } = res
+          if (warning) toast.info(warning)
           if (replay) term.write(replay)
           setReady(true)
           for (const c of pendingChunks.splice(0)) term.write(c)
@@ -520,8 +528,8 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     }
     ensureRef.current = ensureOnce
     ensureOnce()
-    const offInfo = window.canvas.pty.onInfo((cid, info) => {
-      if (disposed || cid !== id) return
+    const offInfo = subscribeInfo(id, (info) => {
+      if (disposed) return
       setReady(true)
       for (const c of pendingChunks.splice(0)) term.write(c)
       patchCard(id, {
@@ -650,20 +658,21 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
   // Delete/Backspace com o card selecionado (App.tsx dispara o evento)
   const closeRef = useRef(close)
   closeRef.current = close
-  useEffect(() => {
-    const h = (e: Event) => {
-      if ((e as CustomEvent<string[]>).detail.includes(id)) closeRef.current()
-    }
-    window.addEventListener('colmeia:close-nodes', h)
-    return () => window.removeEventListener('colmeia:close-nodes', h)
-  }, [id])
+  useEffect(() => subscribeClose(id, () => closeRef.current()), [id])
 
-  const restart = async () => {
+  const restart = async (opts?: RestartOpts) => {
     if (restartingRef.current) return
     restartingRef.current = true
     setRestarting(true)
     try {
-      await window.canvas.pty.restart(id)
+      const cur = dataRef.current
+      const merged: RestartOpts = {
+        ...(cur.model ? { model: cur.model } : {}),
+        ...(cur.effort ? { effort: cur.effort } : {}),
+        ...(opts ?? {})
+      }
+      const res = await window.canvas.pty.restart(id, Object.keys(merged).length ? merged : undefined)
+      if (res && typeof res === 'object' && 'warning' in res && res.warning) toast.info(res.warning)
       termRef.current?.reset()
       setBusy(false)
       const st = useStore.getState()
@@ -685,31 +694,50 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     void restartRef.current().catch((err) => toast.erro(`Não consegui reiniciar o agente: ${errorText(err)}`))
   // ações do menu (canvas e Modo Chat) chegam por aqui
   useEffect(
-    () => registerCard(id, { rename: () => setEditing(true), restart: () => restartRef.current(), remove: () => closeRef.current() }),
+    () => registerCard(id, { rename: () => setEditing(true), restart: (opts) => restartRef.current(opts), remove: () => closeRef.current() }),
     [id]
   )
 
-  const color = preset?.color ?? '#8b93a7'
-  const working = conn.state === 'online' && data.status === 'running' && (busy || chatBusy)
+  const color = preset?.color ?? '#8f8576'
+  const waiting = liveStatus === 'waiting'
+  const working = liveStatus === 'working'
   const wakingNow = data.status === 'hibernated' && chatWaking
   const stateClass =
-    conn.state === 'reconnecting' ? 'reconnecting' : conn.state === 'failed' ? 'failed' : wakingNow ? 'waking' : working ? 'working' : data.status
+    conn.state === 'reconnecting'
+      ? 'reconnecting'
+      : conn.state === 'failed'
+        ? 'failed'
+        : waiting
+          ? 'waiting'
+          : wakingNow
+            ? 'waking'
+            : working
+              ? 'working'
+              : data.status === 'starting' && liveStatus === 'alive'
+                ? 'starting'
+                : liveStatus === 'hibernated'
+                  ? 'hibernated'
+                  : liveStatus === 'exited'
+                    ? 'exited'
+                    : 'running'
   const statusLabel =
     conn.state === 'reconnecting'
       ? 'reconectando…'
       : conn.state === 'failed'
         ? 'sem conexão'
-        : data.status === 'exited'
+        : liveStatus === 'exited'
           ? `saiu ${data.exitCode ?? ''}`
-          : data.status === 'starting'
-            ? 'iniciando'
-            : data.status === 'hibernated'
-              ? wakingNow
-                ? 'acordando…'
-                : 'hibernado'
-              : working
-                ? 'trabalhando'
-                : 'parado'
+          : waiting
+            ? 'esperando você'
+            : data.status === 'starting' && liveStatus === 'alive'
+              ? 'iniciando'
+              : liveStatus === 'hibernated' || wakingNow
+                ? wakingNow
+                  ? 'acordando…'
+                  : 'hibernado'
+                : working
+                  ? 'trabalhando'
+                  : 'parado'
 
   return (
     <>
@@ -717,7 +745,7 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
       <NodeResizer isVisible={selected} minWidth={360} minHeight={200} lineClassName="resize-line" handleClassName="resize-handle" />
       <div className="card-header" onDoubleClick={(e) => e.target === e.currentTarget && focusCard()}>
         <span className="card-tool" title={preset?.label ?? data.preset}>
-          <ProviderIcon id={preset?.tool || data.preset} size={16} />
+          <ProviderIcon id={preset?.tool || data.preset} model={data.model ?? preset?.model} size={16} />
         </span>
         {editing ? (
           <RenameInput className="title-input nodrag" value={data.title} onDone={(v) => (v === null ? setEditing(false) : commitTitle(v))} />
@@ -729,13 +757,13 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
         <span className="cwd" title={data.cwd}>
           {basename(data.cwd)}
         </span>
-        <span className={`status ${stateClass}`}>
+        <span className={`status ${stateClass}`} title={waiting ? 'O agente está esperando uma resposta sua no terminal' : undefined}>
           <i className="status-dot" />
           {statusLabel}
         </span>
         {data.status === 'running' && <CardMem id={id} />}
         <span className="spacer" />
-        <code className="card-id" title="ID para a CLI colmeia">
+        <code className="card-id" title="Código deste cartão (para comandos avançados)">
           {id}
         </code>
         <button className="icon nodrag" title="Focar (zoom 100%)" aria-label="Focar (zoom 100%)" onClick={focusCard}>
@@ -743,8 +771,9 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
         </button>
         <button
           className={`icon nodrag ${data.noHibernate ? 'on' : ''}`}
-          title={data.noHibernate ? 'Nunca hibernar (ligado)' : 'Permitir hibernar por ociosidade'}
-          aria-label={data.noHibernate ? 'Nunca hibernar (ligado)' : 'Permitir hibernar por ociosidade'}
+          title={data.noHibernate ? 'Nunca hibernar (ligado)' : 'Permitir hibernar quando parado'}
+          aria-label={data.noHibernate ? 'Nunca hibernar (ligado)' : 'Permitir hibernar quando parado'}
+          aria-pressed={!!data.noHibernate}
           onClick={() => patchCard(id, { noHibernate: !data.noHibernate })}
         >
           <Moon size={14} />
@@ -800,18 +829,20 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
             {conn.state === 'reconnecting' ? (
               <>
                 <Loader2 size={16} className="spin" aria-hidden="true" />
-                <span>Reconectando ao daemon…</span>
+                <span>Reconectando ao serviço do Colmeia…</span>
               </>
             ) : (
               <>
                 <AlertTriangle size={16} aria-hidden="true" />
-                <span>Sem conexão com o daemon</span>
+                <span>Sem conexão com o serviço do Colmeia{conn.error ? `: ${conn.error}` : ''}</span>
                 <button
                   type="button"
                   className="primary nodrag"
                   onClick={() => {
                     useStore.getState().setConn({ state: 'reconnecting' })
-                    void window.canvas.app.retryConnection().catch(() => {})
+                    void window.canvas.app.retryConnection().catch((err) => {
+                      useStore.getState().setConn({ state: 'failed', error: errorText(err) || 'Não consegui reconectar ao serviço do Colmeia.' })
+                    })
                   }}
                 >
                   Tentar de novo

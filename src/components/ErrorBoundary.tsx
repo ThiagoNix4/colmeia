@@ -30,7 +30,7 @@ export default class ErrorBoundary extends Component<Props, State> {
             !
           </div>
           <h1>Algo deu errado</h1>
-          <p>O Colmeia encontrou um erro inesperado na interface. Seus agentes continuam rodando no daemon.</p>
+          <p>O Colmeia encontrou um erro inesperado na interface. Seus agentes continuam rodando em segundo plano.</p>
           <pre className="fatal-detail">{error.message || String(error)}</pre>
           <button className="primary" type="button" onClick={() => window.location.reload()}>
             Recarregar

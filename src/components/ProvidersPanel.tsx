@@ -13,6 +13,10 @@ interface TestRes {
   text: string
 }
 
+const hubSlug = (model: string) => model.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+/** Mesmo id de preset gerado pelo daemon (provider/modelo). */
+const hubPresetId = (provider: string, model: string) => (provider === 'claude' ? `hub-claude-${hubSlug(model)}` : `${provider}-${hubSlug(model)}`)
+
 export default function ProvidersPanel() {
   const [open, setOpen] = useState(false)
   const [providers, setProviders] = useState<ProviderStatus[] | null>(null)
@@ -32,6 +36,14 @@ export default function ProvidersPanel() {
   const [injectBusy, setInjectBusy] = useState<Record<string, boolean>>({})
   const [keyError, setKeyError] = useState<Record<string, string>>({})
   const root = useRef<HTMLDivElement>(null)
+  // contador de requisição: resposta velha (list/refresh) não sobrescreve uma lista mais nova
+  const reqSeq = useRef(0)
+  const appliedSeq = useRef(0)
+  const applyProviders = (list: ProviderStatus[], seq: number) => {
+    if (seq < appliedSeq.current) return
+    appliedSeq.current = seq
+    setProviders(list)
+  }
 
   // fecha no Esc e em clique fora
   useEffect(() => {
@@ -54,38 +66,60 @@ export default function ProvidersPanel() {
   useEffect(() => {
     if (!open) return
     let live = true
+    const seqList = ++reqSeq.current
     window.canvas.providers
       .list()
-      .then((r) => live && setProviders(r.providers))
+      .then((r) => live && applyProviders(r.providers, seqList))
       .catch((e) => live && toast.erro(`Não consegui carregar os provedores: ${errorText(e)}`))
+    const seqRefresh = ++reqSeq.current
     window.canvas.providers
       .refresh()
-      .then((r) => live && setProviders(r.providers))
+      .then((r) => live && applyProviders(r.providers, seqRefresh))
       .catch((e) => live && toast.erro(`Não consegui atualizar os provedores: ${errorText(e)}`))
+    return () => {
+      live = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+
+  // providers.changed → mantém a lista em dia (refresh/test de fora também)
+  useEffect(
+    () =>
+      window.canvas.providers.onChange((p) => {
+        appliedSeq.current = ++reqSeq.current
+        setProviders(p)
+      }),
+    []
+  )
+
+  // fechou o painel: não guarda a chave digitada (type="password") na memória
+  useEffect(() => {
+    if (open) return
+    setKeyInput({})
+    setKeyError({})
+  }, [open])
+
+  // status da chave de API por provider (claude/codex)
+  useEffect(() => {
+    if (!open) return
+    let live = true
+    for (const id of ['claude', 'codex']) {
+      window.canvas.providers.key
+        .status(id)
+        .then((st) => live && setKeys((k) => ({ ...k, [id]: st })))
+        .catch((e) => live && toast.erro(`Não consegui verificar a chave de ${id}: ${errorText(e)}`))
+    }
     return () => {
       live = false
     }
   }, [open])
 
-  // providers.changed → mantém a lista em dia (refresh/test de fora também)
-  useEffect(() => window.canvas.providers.onChange((p) => setProviders(p)), [])
-
-  // status da chave de API por provider (claude/codex)
-  useEffect(() => {
-    if (!open) return
-    for (const id of ['claude', 'codex']) {
-      window.canvas.providers.key
-        .status(id)
-        .then((st) => setKeys((k) => ({ ...k, [id]: st })))
-        .catch((e) => toast.erro(`Não consegui verificar a chave de ${id}: ${errorText(e)}`))
-    }
-  }, [open])
-
   const refresh = async () => {
+    const seq = ++reqSeq.current
     setChecking(true)
     try {
       const r = await window.canvas.providers.refresh()
-      setProviders(r.providers)
+      applyProviders(r.providers, seq)
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e))
     } finally {
@@ -131,9 +165,26 @@ export default function ProvidersPanel() {
     setMsg('')
     setError('')
     const ids = Object.keys(checked[id] ?? {}).filter((k) => checked[id][k])
+    const chosen = new Set(ids)
+    const removedPresets = (models[id] ?? []).filter((m) => m.selected && !chosen.has(m.id)).map((m) => hubPresetId(id, m.id))
+    const using = removedPresets.length
+      ? useStore
+          .getState()
+          .nodes.filter((n) => n.type === 'terminal' && removedPresets.includes(n.data.preset))
+          .map((n) => n.data.title)
+      : []
+    if (using.length) {
+      const ok = await askConfirm({
+        title: 'Desmarcar modelos em uso?',
+        body: `Estes cartões usam este agente: ${using.join(', ')}.\n\nSe continuar, os cartões continuam com o último comando salvo, mas esses modelos deixam de aparecer como agentes salvos.`,
+        confirmLabel: 'Continuar',
+        danger: true
+      })
+      if (!ok) return
+    }
     try {
       const r = await window.canvas.providers.setPresets(id, ids)
-      let m = `${r.presets.length} agentes ativos, ${r.removed.length} removidos`
+      let m = `${r.presets.length} modelos ativos, ${r.removed.length} removidos`
       if (r.skipped.length) m += `, ${r.skipped.length} ignorados`
       setMsg(m)
       setModels((mods) => ({ ...mods, [id]: (mods[id] ?? []).map((x) => ({ ...x, selected: ids.includes(x.id) })) }))
@@ -263,7 +314,7 @@ export default function ProvidersPanel() {
                       {p.id === 'opencode' && (
                         <input
                           className="pv-filter"
-                          placeholder="filtrar modelos…"
+                          placeholder="Filtrar modelos…"
                           value={filter}
                           onChange={(e) => setFilter(e.target.value)}
                         />
@@ -283,7 +334,7 @@ export default function ProvidersPanel() {
                             <span className={`pv-tag ${m.free ? 'free' : 'paid'}`}>{m.free ? 'grátis' : 'pago'}</span>
                           </label>
                         ))}
-                      {(models[p.id] ?? []).length === 0 && <div className="agents-empty">Sem modelos</div>}
+                      {(models[p.id] ?? []).length === 0 && <div className="agents-empty">Nenhum modelo disponível</div>}
                       <button className="primary" onClick={() => void apply(p.id)}>Aplicar</button>
                     </>
                   )}
@@ -294,7 +345,7 @@ export default function ProvidersPanel() {
                   <div className="pv-key-title"><KeyRound size={12} /> Chave de API</div>
                   {!keys[p.id] && <div className="agents-empty">…</div>}
                   {keys[p.id] && !keys[p.id].available && (
-                    <div className="pv-hint">cofre do sistema indisponível neste computador</div>
+                    <div className="pv-hint">Não é possível guardar a chave neste computador</div>
                   )}
                   {keys[p.id]?.available && !keys[p.id]?.saved && (
                     <div className="pv-key-row">
@@ -302,7 +353,7 @@ export default function ProvidersPanel() {
                         className="pv-filter"
                         type="password"
                         autoComplete="off"
-                        placeholder="cole a chave…"
+                        placeholder="Cole a chave…"
                         value={keyInput[p.id] ?? ''}
                         onChange={(e) => setKeyInput((m) => ({ ...m, [p.id]: e.target.value }))}
                       />
@@ -310,6 +361,13 @@ export default function ProvidersPanel() {
                         className="primary"
                         onClick={() => void saveKey(p.id)}
                         disabled={savingKey === p.id || !(keyInput[p.id] ?? '').trim()}
+                        title={
+                          savingKey === p.id
+                            ? 'Validando a chave…'
+                            : !(keyInput[p.id] ?? '').trim()
+                              ? 'Cole a chave antes de salvar'
+                              : 'Validar e salvar'
+                        }
                       >
                         {savingKey === p.id ? 'validando…' : 'Validar e salvar'}
                       </button>
@@ -328,7 +386,7 @@ export default function ProvidersPanel() {
                           disabled={!!injectBusy[p.id]}
                           onChange={(e) => void toggleInject(p.id, e.target.checked)}
                         />
-                        <span>Usar esta chave nos cards novos (cobra pela API, não pela assinatura)</span>
+                        <span>Usar esta chave nos cartões novos (cobra pela API, não pela assinatura)</span>
                       </label>
                     </>
                   )}
@@ -337,7 +395,7 @@ export default function ProvidersPanel() {
               )}
               {p.id === 'opencode' && (
                 <div className="pv-hint">
-                  use <code>opencode auth login</code> no terminal
+                  Use <code>opencode auth login</code> no terminal
                 </div>
               )}
             </div>

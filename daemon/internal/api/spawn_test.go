@@ -66,6 +66,64 @@ func TestBuildSpawnUsesWorkspaceRootOverParentCwd(t *testing.T) {
 	}
 }
 
+func TestBuildSpawnDocsArgEscapesQuote(t *testing.T) {
+	got := docsArg("/tmp/a'b")
+	if runtime.GOOS == "windows" {
+		if got != "/tmp/a''b" {
+			t.Fatalf("Windows docsArg = %q", got)
+		}
+	} else if got != `/tmp/a'\''b` {
+		t.Fatalf("Unix docsArg = %q", got)
+	}
+}
+
+func TestBuildSpawnKeepsFallbackWhenPresetDeleted(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	s := &Server{cfg: Config{DocsDir: t.TempDir()}, presets: []store.Preset{{
+		ID: "meu-agente", Label: "Meu", Tool: "claude", Command: store.WorkerCommand("sonnet"),
+	}}}
+	req := s.buildSpawn(spawnIn{ID: "c-fallback", Preset: "meu-agente", Title: "Agente", Cwd: t.TempDir()})
+	if !strings.Contains(strings.Join(req.Args, " "), "WORKER.md") {
+		t.Fatalf("spawn inicial deveria usar o preset: %v", req.Args)
+	}
+	// simula preset excluído/desmarcado no Provider Hub + restart do daemon (sem current preset)
+	s2 := &Server{cfg: Config{DocsDir: t.TempDir()}}
+	req2, warn := s2.buildSpawnWarn(spawnIn{ID: "c-fallback", Preset: "meu-agente", Title: "Agente", Cwd: t.TempDir()})
+	if !strings.Contains(strings.Join(req2.Args, " "), "WORKER.md") || !strings.Contains(strings.Join(req2.Args, " "), "--model sonnet") {
+		t.Fatalf("fallback deveria manter o comando anterior: %v", req2.Args)
+	}
+	if warn == "" || !strings.Contains(warn, "Mantive o último comando") {
+		t.Fatalf("aviso claro esperado, veio %q", warn)
+	}
+}
+
+func TestWithModelAndEffort(t *testing.T) {
+	cases := []struct{ in, model, effort, want string }{
+		{"claude --model sonnet --effort medium --append-system-prompt x", "opus", "high", "claude --effort high --model opus --append-system-prompt x"},
+		{"claude --model sonnet", "default", "", "claude"},
+		{"claude --model sonnet", "opus", "xhigh", "claude --effort xhigh --model opus"},
+		{"opencode mini -m opencode-go/a", "opencode/b#high", "", "opencode mini -m opencode/b#high"},
+		{"codex -m gpt-5-codex \"prompt\"", "gpt-6-codex", "high", "codex -c model_reasoning_effort=high -m gpt-6-codex \"prompt\""},
+		{"codex -m a -c model_reasoning_effort=low \"p\"", "", "medium", "codex -c model_reasoning_effort=medium -m a \"p\""},
+		{"gemini -m gemini-2.5-pro -i prompt", "gemini-3-pro", "", "gemini -m gemini-3-pro -i prompt"},
+	}
+	for _, c := range cases {
+		got := withEffort(withModel(c.in, c.model), c.effort)
+		if got != c.want {
+			t.Fatalf("withModel/withEffort(%q, %q, %q) = %q, quer %q", c.in, c.model, c.effort, got, c.want)
+		}
+	}
+	// níveis inválidos para o provedor são ignorados
+	if got := withEffort("codex -m a", "max"); got != "codex -m a" {
+		t.Fatalf("codex não aceita max: %q", got)
+	}
+	if got := withEffort("gemini -m a", "high"); got != "gemini -m a" {
+		t.Fatalf("gemini não tem esforço: %q", got)
+	}
+}
+
 func TestPathEnvKeyDeterministic(t *testing.T) {
 	env := map[string]string{"PATH": "a", "Path": "b", "path": "c"}
 	first := pathEnvKey(env)

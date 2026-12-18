@@ -1,0 +1,26 @@
+.empty-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  pointer-events: auto;
+}
+.empty .empty-cta.secondary {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border-hi);
+  box-shadow: none;
+}
+.empty .empty-cta.secondary:hover {
+  background: var(--panel-3);
+  border-color: var(--border-hi);
+}
+.empty.has-notes {
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+}
+.empty .empty-welcome-sub {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 0 0 4px;
+}

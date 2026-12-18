@@ -15,7 +15,7 @@ interface RowProps {
   onRenameDone: (id: string, value: string | null) => void
 }
 
-function Row({ c, selected, renaming, menuOpen, onSelect, onMenu, onRenameDone }: RowProps) {
+const Row = memo(function Row({ c, selected, renaming, menuOpen, onSelect, onMenu, onRenameDone }: RowProps) {
   const preset = useStore((s) => s.presets.find((p) => p.id === c.data.preset))
   const status = useAgentStatus(c.id)
   const unread = useStore((s) => s.chatUnread[c.id] ?? 0)
@@ -45,7 +45,7 @@ function Row({ c, selected, renaming, menuOpen, onSelect, onMenu, onRenameDone }
         )}
         {kind !== 'claude' && (
           <span className="chat-row-tag" title="A conversa deste agente fica no terminal">
-            só terminal
+            só no terminal
           </span>
         )}
       </span>
@@ -59,7 +59,7 @@ function Row({ c, selected, renaming, menuOpen, onSelect, onMenu, onRenameDone }
   return (
     <div
       className={`chat-row-wrap${selected ? ' on' : ''}`}
-      style={{ ['--accent' as string]: preset?.color ?? '#8b93a7' }}
+      style={{ ['--accent' as string]: preset?.color ?? '#8f8576' }}
       onContextMenu={(e) => {
         e.preventDefault()
         onSelect(c.id)
@@ -88,7 +88,7 @@ function Row({ c, selected, renaming, menuOpen, onSelect, onMenu, onRenameDone }
       </button>
     </div>
   )
-}
+})
 
 /** Lista de agentes do espaço de trabalho (Gerente primeiro) com o estado de cada um. */
 function ChatSidebar({

@@ -292,15 +292,16 @@ func providersAnswer(list []Provider) Args {
 }
 
 // providersLoaded: cache em memória; se vazia, tenta o arquivo (e carrega na memória).
+// Sempre devolve uma cópia: quem recebe pode iterar/guardar sem corrida com o cache.
 func providersLoaded() []Provider {
 	providersMu.Lock()
 	defer providersMu.Unlock()
 	if providersCache != nil {
-		return providersCache
+		return append([]Provider(nil), providersCache...)
 	}
 	if list, ok := loadProvidersFile(); ok {
 		providersCache = list
-		return list
+		return append([]Provider(nil), list...)
 	}
 	return nil
 }
@@ -323,15 +324,17 @@ func (s *Server) providersRefresh() Args {
 	return ans
 }
 
-// replaceProvider: troca (ou insere) p na lista pelo id.
+// replaceProvider: troca (ou insere) p na lista pelo id. Nunca muta o slice recebido
+// (pode ser a backing array do cache lida por outra goroutine): clona antes.
 func replaceProvider(list []Provider, p Provider) []Provider {
-	for i := range list {
-		if list[i].ID == p.ID {
-			list[i] = p
-			return list
+	out := append([]Provider(nil), list...)
+	for i := range out {
+		if out[i].ID == p.ID {
+			out[i] = p
+			return out
 		}
 	}
-	return append(list, p)
+	return append(out, p)
 }
 
 func (s *Server) providersTest(id string) (Provider, error) {
@@ -349,11 +352,12 @@ func (s *Server) providersTest(id string) (Provider, error) {
 				list = []Provider{}
 			}
 		}
-		list = replaceProvider(list, p)
+		list = replaceProvider(list, p) // clona: o cache antigo não é mutado
 		providersCache = list
+		snapshot := append([]Provider(nil), list...)
 		providersMu.Unlock()
-		saveProvidersFile(list)
-		s.broadcastUI(Args{"ev": "providers.changed", "providers": list})
+		saveProvidersFile(snapshot)
+		s.broadcastUI(Args{"ev": "providers.changed", "providers": snapshot})
 		return p, nil
 	}
 	return Provider{}, fmt.Errorf("provider desconhecido: %s", id)

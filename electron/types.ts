@@ -34,6 +34,10 @@ export interface CardMeta {
   cwd: string
   /** --model do spawn (persistido no card; ausente = modelo do preset). */
   model?: string
+  /** --effort do spawn no Claude Code / model_reasoning_effort no Codex (persistido no card). */
+  effort?: string
+  /** Modo rápido do Claude Code (/fast), persistido no card. */
+  fast?: boolean
   /** Nunca hibernar este card por ociosidade. */
   noHibernate?: boolean
 }
@@ -48,6 +52,24 @@ export interface CardInfo extends CardMeta {
   persistent: boolean
   /** Só em `list` com `from`: ligado ao chamador */
   linked?: boolean
+  /** Última atividade (saída ou entrada) em ms epoch. */
+  lastActive?: number
+  /** A tela do card mostra diálogo de confiança/menu/permissão esperando resposta. */
+  waiting?: boolean
+  waitingKind?: 'trust' | 'menu' | 'permission' | string
+}
+
+/** Card cuja tela bloqueou o envio (trust/menu/permissão). */
+export interface PtySendBlocked {
+  id: string
+  error: string
+  /** Código estável do bloqueio (trust|menu|permission). */
+  code?: 'trust' | 'menu' | 'permission' | string
+}
+/** Retorno de pty.send: enviados + bloqueados por id (lote parcial não aborta). */
+export interface PtySendResult {
+  sent: string[]
+  blocked: PtySendBlocked[]
 }
 
 export interface SpawnRequest extends CardMeta {
@@ -123,6 +145,7 @@ export type CanvasEvent =
   | { type: 'focusCard'; id: string }
   | { type: 'sent'; from: string; to: string }
   | { type: 'layout'; cards: LayoutItem[]; notes: LayoutItem[] }
+  | { type: 'presets'; list: Preset[] }
 
 /** Medidor de uso por agente de IA */
 export interface UsageWindow {
@@ -142,6 +165,7 @@ export interface UsageProvider {
 }
 export interface UsageReport {
   providers: UsageProvider[]
+  opencodeDailyLimit?: number
 }
 export interface UsageSettings {
   opencodeDailyLimit?: number

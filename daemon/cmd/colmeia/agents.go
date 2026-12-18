@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"colmeia/daemon/internal/fsutil"
 )
 
 var agentBins = []string{"claude", "opencode", "codex", "gemini", "qwen", "aider", "cursor-agent", "ollama", "crush", "goose"}
@@ -56,9 +58,7 @@ func writeCache(c map[string]any) {
 	if err != nil {
 		return
 	}
-	if os.WriteFile(f+".tmp", b, 0o644) == nil {
-		_ = os.Rename(f+".tmp", f)
-	}
+	_ = fsutil.WriteFileAtomic(f, b, 0o644)
 }
 
 func setCost(model, value string) {

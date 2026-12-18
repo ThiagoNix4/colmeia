@@ -23,6 +23,7 @@ export const CLAUDE_MODELS: { id: string; name: string }[] = [
   { id: 'opus', name: 'Claude Opus' },
   { id: 'sonnet', name: 'Claude Sonnet' },
   { id: 'haiku', name: 'Claude Haiku' },
+  { id: 'fable', name: 'Claude Fable' },
   { id: 'default', name: 'Padrão' }
 ]
 
@@ -31,7 +32,7 @@ export const KIND_LABEL: Record<CardKind, string> = {
   opencode: 'opencode',
   codex: 'Codex',
   gemini: 'Gemini',
-  shell: 'Terminal (shell puro)',
+  shell: 'Terminal simples',
   other: 'Agente'
 }
 
@@ -57,6 +58,16 @@ export const baseName = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).p
 export function modelName(model: string): string {
   const m = CLAUDE_MODELS.find((x) => x.id !== 'default' && model.toLowerCase().includes(x.id))
   return m ? m.name : model
+}
+
+/** Id de alias do Claude a partir de um id/relato (claude-opus-5-5 → opus); "" se desconhecido. */
+export function claudeModelId(raw: string): string {
+  const s = raw.trim().toLowerCase()
+  if (!s) return ''
+  const exact = CLAUDE_MODELS.find((m) => m.id === s)
+  if (exact) return exact.id
+  const hit = CLAUDE_MODELS.find((m) => m.id !== 'default' && s.includes(m.id))
+  return hit ? hit.id : ''
 }
 
 /** Fichas de ferramenta em português. O nome original continua no detalhe aberto. */

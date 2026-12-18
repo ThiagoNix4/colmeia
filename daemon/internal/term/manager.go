@@ -5,6 +5,7 @@ package term
 // e é o que o ptyManager.ts já fazia. O emulador vt só serve ao Read/WaitIdle.
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +19,9 @@ import (
 
 	"github.com/charmbracelet/x/vt"
 )
+
+// startProcHook: injetável nos testes para simular falha/sucesso do spawn.
+var startProcHook = startProc
 
 // Linhas de scrollback do emulador (manter igual ao TerminalNode.tsx).
 const scrollbackLines = 1500
@@ -164,7 +168,9 @@ func (s *session) snapshot() (string, Info, error) {
 	return string(s.ring), i, nil
 }
 
-func (m *mgr) spawn(r SpawnReq, seed []byte) (*session, error) {
+// prepare: cria a sessão (processo + emulador) SEM publicar no mapa nem iniciar o readLoop;
+// quem chama decide quando publicar (Ensure/spawn, RestartWith, Wake).
+func (m *mgr) prepare(r SpawnReq, seed []byte) (*session, error) {
 	cols, rows := r.Cols, r.Rows
 	if cols <= 0 {
 		cols = 100
@@ -200,7 +206,7 @@ func (m *mgr) spawn(r SpawnReq, seed []byte) (*session, error) {
 	}
 	env = append(env, "TERM=xterm-256color", "COLORTERM=truecolor", "COLMEIA_CARD_ID="+r.ID, "COLMEIA_CARD_TITLE="+r.Title)
 	spawnMu.RLock() // o reaper não colhe filhos ainda não registrados
-	ptmx, proc, err := startProc(name, args, cwd, env, cols, rows)
+	ptmx, proc, err := startProcHook(name, args, cwd, env, cols, rows)
 	if err != nil {
 		spawnMu.RUnlock()
 		return nil, fmt.Errorf("spawn %q: %w", name, err)
@@ -209,15 +215,17 @@ func (m *mgr) spawn(r SpawnReq, seed []byte) (*session, error) {
 	spawnMu.RUnlock()
 	emu := vt.NewEmulator(cols, rows)
 	emu.SetScrollbackSize(scrollbackLines)
-	s := &session{
+	return &session{
 		req: r, meta: Info{ID: r.ID, Preset: r.Preset, Title: r.Title, Cwd: cwd},
 		ptmx: ptmx, proc: proc, emu: emu, cols: cols, rows: rows,
 		ring: append([]byte(nil), seed...), alive: true, lastOut: time.Now(), done: make(chan struct{}),
 		total: int64(len(seed)), created: time.Now(),
-	}
-	m.mu.Lock()
-	m.ss[r.ID] = s
-	m.mu.Unlock()
+	}, nil
+}
+
+// activate: sessão já publicada no mapa; liga o dreno do emulador e o readLoop.
+func (m *mgr) activate(s *session) {
+	eid, emu := s.meta.ID, s.emu
 	// o emulador responde a queries (DSR etc.) pelo pipe de leitura: drena e descarta
 	// (o xterm.js do renderer já responde; duplicar confundiria o app)
 	go func() {
@@ -228,8 +236,19 @@ func (m *mgr) spawn(r SpawnReq, seed []byte) (*session, error) {
 			}
 		}
 	}()
-	emu.SetCallbacks(vt.Callbacks{Title: func(t string) { m.emit(Event{Kind: "title", ID: r.ID, Data: []byte(t)}) }})
+	emu.SetCallbacks(vt.Callbacks{Title: func(t string) { m.emit(Event{Kind: "title", ID: eid, Data: []byte(t)}) }})
 	go m.readLoop(s)
+}
+
+func (m *mgr) spawn(r SpawnReq, seed []byte) (*session, error) {
+	s, err := m.prepare(r, seed)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	m.ss[r.ID] = s
+	m.mu.Unlock()
+	m.activate(s)
 	return s, nil
 }
 
@@ -480,13 +499,18 @@ func (m *mgr) restart(id string, with *SpawnReq) error {
 		req = *with
 		req.FreshBefore = time.Time{}
 	}
-	m.mu.Lock()
-	delete(m.ss, id)
-	m.mu.Unlock()
-	m.discard(s) // não grava histórico nem anuncia exit da sessão antiga
 	req.Cols, req.Rows, req.Title = cols, rows, title
-	_, err := m.spawn(req, nil)
-	return err
+	ns, err := m.prepare(req, nil)
+	if err != nil {
+		return err // spawn falhou: a sessão antiga continua no mapa, viva
+	}
+	// encerra/descarta a antiga antes de publicar e ativar a nova: um processo por sessão
+	m.discard(s) // não grava histórico nem anuncia exit da sessão antiga
+	m.mu.Lock()
+	m.ss[id] = ns
+	m.mu.Unlock()
+	m.activate(ns)
+	return nil
 }
 
 const hibernateSeparator = "\r\n\x1b[2m[hibernado — retomando a conversa]\x1b[0m\r\n"
@@ -542,7 +566,8 @@ func (m *mgr) Wake(r SpawnReq) error {
 	return m.wakeLocked(s, r)
 }
 
-// wakeLocked: exige idLock. Troca o stub por uma sessão nova semeada com o ring antigo.
+// wakeLocked: exige idLock. Troca o stub por uma sessão nova semeada com o ring antigo;
+// se o spawn falhar o stub hibernado continua no mapa (dá para tentar de novo).
 func (m *mgr) wakeLocked(s *session, r SpawnReq) error {
 	select {
 	case <-s.done:
@@ -552,16 +577,22 @@ func (m *mgr) wakeLocked(s *session, r SpawnReq) error {
 	s.mu.Lock()
 	cols, rows, title := s.cols, s.rows, s.meta.Title
 	seed := append(append([]byte(nil), s.ring...), hibernateSeparator...)
+	s.mu.Unlock()
+	r.FreshBefore = time.Time{}
+	r.Cols, r.Rows, r.Title = cols, rows, title
+	ns, err := m.prepare(r, seed)
+	if err != nil {
+		return err // stub preservado
+	}
+	s.mu.Lock()
 	s.removed = true // sem flush/exit do stub; o histórico é do card (não apagar)
 	s.mu.Unlock()
 	m.mu.Lock()
-	delete(m.ss, r.ID)
+	m.ss[r.ID] = ns
 	m.mu.Unlock()
 	s.closeEmu()
-	r.FreshBefore = time.Time{}
-	r.Cols, r.Rows, r.Title = cols, rows, title
-	_, err := m.spawn(r, seed)
-	return err
+	m.activate(ns)
+	return nil
 }
 
 func (m *mgr) Descendants(id string) int {
@@ -841,8 +872,16 @@ func (m *mgr) ReadScreen(id string) (string, error) {
 }
 
 func (m *mgr) WaitIdle(id string, idle, timeout time.Duration) (bool, time.Duration) {
+	return m.WaitIdleContext(context.Background(), id, idle, timeout)
+}
+
+// WaitIdleContext: como WaitIdle, mas devolve antes (false) se ctx for cancelado.
+func (m *mgr) WaitIdleContext(ctx context.Context, id string, idle, timeout time.Duration) (bool, time.Duration) {
 	start := time.Now()
 	for {
+		if ctx.Err() != nil {
+			return false, time.Since(start)
+		}
 		s := m.get(id)
 		if s == nil {
 			return false, time.Since(start)
@@ -858,7 +897,13 @@ func (m *mgr) WaitIdle(id string, idle, timeout time.Duration) (bool, time.Durat
 		if time.Since(start) >= timeout {
 			return false, time.Since(start)
 		}
-		time.Sleep(50 * time.Millisecond)
+		tm := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			tm.Stop()
+			return false, time.Since(start)
+		case <-tm.C:
+		}
 	}
 }
 

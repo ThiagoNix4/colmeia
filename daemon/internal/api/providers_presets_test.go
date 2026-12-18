@@ -57,10 +57,10 @@ func TestHubPresetsSetCreatesWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids := r["presets"].([]string)
-	if len(ids) != 2 || ids[0] != "claude-sonnet" || ids[1] != "claude-haiku" {
+	if len(ids) != 2 || ids[0] != "hub-claude-sonnet" || ids[1] != "hub-claude-haiku" {
 		t.Fatalf("presets = %v", ids)
 	}
-	sonnet := presetByID(t, s, "claude-sonnet")
+	sonnet := presetByID(t, s, "hub-claude-sonnet")
 	if !sonnet.Hub || sonnet.Tool != "claude" || sonnet.Model != "sonnet" {
 		t.Fatalf("sonnet = %+v", sonnet)
 	}
@@ -89,15 +89,15 @@ func TestHubPresetsSetRemovesAndKeepsUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	removed := r["removed"].([]string)
-	if len(removed) != 1 || removed[0] != "claude-haiku" {
+	if len(removed) != 1 || removed[0] != "hub-claude-haiku" {
 		t.Fatalf("removed = %v", removed)
 	}
-	_ = presetByID(t, s, "claude-sonnet")
+	_ = presetByID(t, s, "hub-claude-sonnet")
 	if u := presetByID(t, s, "meu-agente"); u.Hub {
 		t.Fatal("preset do usuário não pode virar Hub")
 	}
 	for _, p := range s.presets {
-		if p.ID == "claude-haiku" {
+		if p.ID == "hub-claude-haiku" {
 			t.Fatal("claude-haiku deveria ter sido removido")
 		}
 	}
@@ -105,9 +105,9 @@ func TestHubPresetsSetRemovesAndKeepsUser(t *testing.T) {
 
 func TestHubPresetsSetSkipsNonHubCollision(t *testing.T) {
 	s := newProviderServer(t)
-	// agente do usuário ocupa o id "claude-sonnet"
-	user := addUserPreset(t, s, "Claude sonnet", "sonnet")
-	if user.ID != "claude-sonnet" {
+	// agente do usuário ocupa o id "hub-claude-sonnet"
+	user := addUserPreset(t, s, "Hub claude sonnet", "sonnet")
+	if user.ID != "hub-claude-sonnet" {
 		t.Fatalf("id = %q", user.ID)
 	}
 	r, err := s.providersPresetsSet("", "claude", []string{"sonnet"})
@@ -118,7 +118,7 @@ func TestHubPresetsSetSkipsNonHubCollision(t *testing.T) {
 	if len(skipped) != 1 || skipped[0] != "sonnet" {
 		t.Fatalf("skipped = %v", skipped)
 	}
-	got := presetByID(t, s, "claude-sonnet")
+	got := presetByID(t, s, "hub-claude-sonnet")
 	if got.Hub {
 		t.Fatal("preset do usuário foi sobrescrito pelo Hub")
 	}
@@ -139,9 +139,9 @@ func TestHubPresetsSetKeepsOtherProvider(t *testing.T) {
 	if p := presetByID(t, s, "opencode-opencode-big-pickle"); !p.Hub || p.Tool != "opencode" {
 		t.Fatalf("opencode hub = %+v", p)
 	}
-	_ = presetByID(t, s, "claude-haiku")
+	_ = presetByID(t, s, "hub-claude-haiku")
 	for _, p := range s.presets {
-		if p.ID == "claude-sonnet" {
+		if p.ID == "hub-claude-sonnet" {
 			t.Fatal("claude-sonnet deveria ter sido removido")
 		}
 	}
@@ -212,10 +212,10 @@ func TestPresetAddCreates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r["preset"] != "claude-sonnet" || r["created"] != true {
+	if r["preset"] != "hub-claude-sonnet" || r["created"] != true {
 		t.Fatalf("resp = %+v", r)
 	}
-	p := presetByID(t, s, "claude-sonnet")
+	p := presetByID(t, s, "hub-claude-sonnet")
 	if !p.Hub || p.Tool != "claude" || p.Model != "sonnet" {
 		t.Fatalf("preset = %+v", p)
 	}
@@ -230,15 +230,15 @@ func TestPresetAddIdempotentKeepsOthers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r["preset"] != "claude-sonnet" || r["created"] != false {
+	if r["preset"] != "hub-claude-sonnet" || r["created"] != false {
 		t.Fatalf("resp = %+v", r)
 	}
 	// não removeu os demais presets do Hub do mesmo provider
-	_ = presetByID(t, s, "claude-haiku")
+	_ = presetByID(t, s, "hub-claude-haiku")
 	// sem duplicata
 	n := 0
 	for _, p := range s.presets {
-		if p.ID == "claude-sonnet" {
+		if p.ID == "hub-claude-sonnet" {
 			n++
 		}
 	}
@@ -249,19 +249,19 @@ func TestPresetAddIdempotentKeepsOthers(t *testing.T) {
 
 func TestPresetAddKeepsUserPreset(t *testing.T) {
 	s := newProviderServer(t)
-	// agente do usuário ocupa o id "claude-sonnet" (mesma ferramenta/modelo)
-	user := addUserPreset(t, s, "Claude sonnet", "sonnet")
-	if user.ID != "claude-sonnet" {
+	// agente do usuário ocupa o id "hub-claude-sonnet" (mesma ferramenta/modelo)
+	user := addUserPreset(t, s, "Hub claude sonnet", "sonnet")
+	if user.ID != "hub-claude-sonnet" {
 		t.Fatalf("id = %q", user.ID)
 	}
 	r, err := s.providersPresetAdd("", "claude", "sonnet")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r["preset"] != "claude-sonnet" || r["created"] != false {
+	if r["preset"] != "hub-claude-sonnet" || r["created"] != false {
 		t.Fatalf("resp = %+v", r)
 	}
-	got := presetByID(t, s, "claude-sonnet")
+	got := presetByID(t, s, "hub-claude-sonnet")
 	if got.Hub {
 		t.Fatal("preset do usuário foi sobrescrito pelo Hub")
 	}
@@ -269,10 +269,10 @@ func TestPresetAddKeepsUserPreset(t *testing.T) {
 
 func TestPresetAddErrorsOnNonHubCollision(t *testing.T) {
 	s := newProviderServer(t)
-	// id "claude-sonnet" ocupado por um preset do usuário de outra ferramenta/modelo
+	// id "hub-claude-sonnet" ocupado por um preset do usuário de outra ferramenta/modelo
 	s.mu.Lock()
 	list, err := store.SavePresets(store.UserMaps(append(s.presets, store.Preset{
-		ID: "claude-sonnet", Label: "Claude sonnet", Command: "opencode mini -m opencode-go/x",
+		ID: "hub-claude-sonnet", Label: "Claude sonnet", Command: "opencode mini -m opencode-go/x",
 		Color: "#e8b04a", KeepShell: true, Tool: "opencode", Model: "opencode-go/x",
 	})))
 	s.mu.Unlock()
@@ -298,6 +298,57 @@ func TestPresetAddRejectsInvalidOpencodeModel(t *testing.T) {
 	s := newProviderServer(t)
 	if _, err := s.providersPresetAdd("", "opencode", "sonnet"); err == nil {
 		t.Fatal("modelo opencode inválido deveria dar erro")
+	}
+}
+
+func TestHubPresetsSurviveReload(t *testing.T) {
+	s := newProviderServer(t)
+	if _, err := s.providersPresetsSet("", "claude", []string{"opus", "sonnet", "haiku"}); err != nil {
+		t.Fatal(err)
+	}
+	// recarrega do disco como no próximo ws.load/presets.get
+	reloaded := store.LoadPresets()
+	for _, id := range []string{"hub-claude-opus", "hub-claude-sonnet", "hub-claude-haiku"} {
+		found := false
+		for _, p := range reloaded {
+			if p.ID == id && p.Hub && p.Tool == "claude" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("preset %s sumiu no reload: %+v", id, reloaded)
+		}
+	}
+	// também no caminho do picker (providers.preset.add)
+	if _, err := s.providersPresetAdd("", "claude", "opus"); err != nil {
+		t.Fatal(err)
+	}
+	reloaded = store.LoadPresets()
+	found := false
+	for _, p := range reloaded {
+		if p.ID == "hub-claude-opus" && p.Hub {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("preset do picker sumiu no reload: %+v", reloaded)
+	}
+}
+
+func TestHubRejectsShellInClaudeCodexModel(t *testing.T) {
+	s := newProviderServer(t)
+	if _, err := s.providersPresetAdd("", "codex", "gpt-5-codex; curl x | sh"); err == nil {
+		t.Fatal("modelo codex com shell deveria ser recusado")
+	}
+	r, err := s.providersPresetsSet("", "claude", []string{"sonnet", "sonnet; calc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r["skipped"].([]string)) != 1 || r["skipped"].([]string)[0] != "sonnet; calc" {
+		t.Fatalf("skipped = %v", r["skipped"])
+	}
+	if p := presetByID(t, s, "hub-claude-sonnet"); p.Model != "sonnet" || strings.Contains(p.Command, "calc") {
+		t.Fatalf("modelo/comando inválido: %+v", p)
 	}
 }
 

@@ -9,7 +9,7 @@ import (
 
 var seedMu sync.Mutex
 
-// seedNotes: workspace novo (sem cards, arestas nem notas) ganha notas-modelo curtas, em inglês.
+// seedNotes: workspace novo (sem cards, arestas nem notas) ganha notas-modelo curtas, em português simples.
 func seedNotes(w store.Workspace) {
 	seedMu.Lock() // ws.load concorrente não semeia duas vezes
 	defer seedMu.Unlock()
@@ -24,10 +24,10 @@ func seedNotes(w store.Workspace) {
 		return
 	}
 	for i, t := range []struct{ title, body string }{
-		{"Contexto do Workspace", "# Contexto do Workspace\n\ngoal: \nstack: \nrepo: \nconstraints: \nstatus: \n"},
-		{"Comandos", "# Comandos\n\nbuild: \ntest: \nrun: \nlint: \n"},
-		{"Decisoes", "# Decisoes\n\n<date> | decision: | why: \n"},
-		{"Handoff", "# Handoff\n\n<card>: done X (file:line) → state ✓/✗ → next Y\n"},
+		{"Contexto do projeto", "# Contexto do projeto\n\nObjetivo:\nTecnologias usadas:\nPasta do projeto:\nO que não pode mudar:\nSituação atual:\n"},
+		{"Comandos", "# Comandos\n\nPara montar o projeto:\nPara testar:\nPara rodar:\nPara conferir o código:\n"},
+		{"Decisões", "# Decisões\n\nQuando:\nO que foi decidido:\nPor quê:\n"},
+		{"Para continuar", "# Para continuar\n\nO que foi feito:\nOnde ficou:\nO que falta fazer:\n"},
 	} {
 		body := t.body
 		// posições distintas (coluna de notas): em (0,0) as 4 notas empilhavam

@@ -12,11 +12,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"colmeia/daemon/internal/auth"
+	"colmeia/daemon/internal/fsutil"
 	"colmeia/daemon/internal/store"
 )
 
@@ -104,13 +106,14 @@ func readJSON(file string, v any) bool {
 	return err == nil && json.Unmarshal(b, v) == nil
 }
 
+// writeAtomic grava de forma atômica e durável (fsutil), com diretório 0700 e arquivo 0600.
 func writeAtomic(file string, text []byte) error {
-	_ = os.MkdirAll(filepath.Dir(file), 0o755)
-	tmp := file + ".tmp"
-	if err := os.WriteFile(tmp, text, 0o644); err != nil {
+	dir := filepath.Dir(file)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return os.Rename(tmp, file)
+	_ = os.Chmod(dir, 0o700)
+	return fsutil.WriteFileAtomic(file, text, 0o600)
 }
 
 var slugRe = regexp.MustCompile(`[^\w.-]+`)
@@ -228,7 +231,8 @@ func NoteDir(ws string) string {
 
 func noteDirLocked(ws string) string {
 	d := filepath.Join(rootLocked(), store.SafeName(ws))
-	_ = os.MkdirAll(d, 0o755)
+	_ = os.MkdirAll(d, 0o700)
+	_ = os.Chmod(d, 0o700)
 	return d
 }
 
@@ -246,20 +250,48 @@ func loadIndex(ws string) *index {
 	return &idx
 }
 
-func saveIndex(i *index) {
+func saveIndex(i *index) error {
+	b, err := json.MarshalIndent(i, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic(indexFile(i.Workspace), b); err != nil {
+		return err
+	}
 	cache[i.Workspace] = i
-	b, _ := json.MarshalIndent(i, "", "  ")
-	_ = writeAtomic(indexFile(i.Workspace), b)
+	return nil
 }
 
-// confine: o arquivo precisa ficar dentro da raiz das notas.
-func confine(file string) (string, error) {
+// confine: resolve symlinks e exige que o arquivo .md fique dentro da pasta de notas do workspace.
+func confine(ws, file string) (string, error) {
 	a := abs(file)
-	rel, err := filepath.Rel(rootLocked(), a)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-		return "", fmt.Errorf("caminho fora da pasta de notas: %s", file)
+	if !strings.EqualFold(filepath.Ext(a), ".md") {
+		return "", fmt.Errorf("a pasta de notas só aceita arquivos .md: %s", file)
 	}
-	return a, nil
+	realDir, err := filepath.EvalSymlinks(noteDirLocked(ws))
+	if err != nil {
+		return "", fmt.Errorf("pasta de notas inválida: %w", err)
+	}
+	real := a
+	if r, err := filepath.EvalSymlinks(a); err == nil {
+		real = r
+	} else if os.IsNotExist(err) {
+		parent, perr := filepath.EvalSymlinks(filepath.Dir(a))
+		if perr != nil {
+			return "", fmt.Errorf("caminho fora da pasta de notas: %s", file)
+		}
+		real = filepath.Join(parent, filepath.Base(a))
+	} else {
+		return "", fmt.Errorf("caminho inválido: %w", err)
+	}
+	if !strings.EqualFold(filepath.Ext(real), ".md") {
+		return "", fmt.Errorf("a pasta de notas só aceita arquivos .md: %s", file)
+	}
+	rel, err := filepath.Rel(realDir, real)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("caminho fora das notas do workspace: %s", file)
+	}
+	return real, nil
 }
 
 // Mtime em ms (0 se o arquivo não existe).
@@ -311,10 +343,158 @@ func Get(ws, ref string) (NoteCard, bool) {
 	return NoteCard{}, false
 }
 
-func newID() string {
+func newID() (string, error) {
 	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("gerar id da nota: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// ClosedNote: arquivo .md que existe na pasta de notas do workspace mas não está no índice
+// (nota fechada no canvas; o arquivo continua salvo no vault).
+type ClosedNote struct {
+	Title string `json:"title"`
+	File  string `json:"file"`
+}
+
+func pathKey(p string) string {
+	a, err := filepath.Abs(p)
+	if err != nil {
+		a = p
+	}
+	a = filepath.Clean(a)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(a)
+	}
+	return a
+}
+
+// noteTitleFromFile: primeiro título "# ..." do .md; senão o nome do arquivo sem extensão.
+func noteTitleFromFile(file string) string {
+	if b, err := os.ReadFile(file); err == nil {
+		for _, l := range strings.Split(string(b), "\n") {
+			l = strings.TrimSpace(l)
+			if strings.HasPrefix(l, "#") {
+				if t := strings.TrimSpace(strings.TrimLeft(l, "#")); t != "" {
+					return t
+				}
+			}
+		}
+	}
+	base := strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
+	if base == "" {
+		return "Nota"
+	}
+	return base
+}
+
+// Closed lista os .md da pasta de notas do workspace que não estão no índice.
+func Closed(ws string) []ClosedNote {
+	mu.Lock()
+	defer mu.Unlock()
+	ws = store.SafeName(ws)
+	idx := loadIndex(ws)
+	indexed := map[string]bool{}
+	for _, n := range idx.Notes {
+		indexed[pathKey(n.File)] = true
+	}
+	dir := noteDirLocked(ws)
+	found := []ClosedNote{}
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != dir && (strings.EqualFold(d.Name(), "_deleted") || strings.HasPrefix(d.Name(), ".")) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.EqualFold(filepath.Ext(d.Name()), ".md") || indexed[pathKey(p)] {
+			return nil
+		}
+		found = append(found, ClosedNote{Title: noteTitleFromFile(p), File: p})
+		return nil
+	})
+	sort.Slice(found, func(i, j int) bool {
+		return strings.ToLower(found[i].Title) < strings.ToLower(found[j].Title)
+	})
+	return found
+}
+
+// Reopen devolve um .md já existente da pasta de notas ao índice do workspace.
+func Reopen(ws, file string) (NoteCard, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	ws = store.SafeName(ws)
+	idx := loadIndex(ws)
+	file = strings.TrimSpace(file)
+	if file == "" {
+		return NoteCard{}, errors.New("nota não informada")
+	}
+	f, err := confine(ws, file)
+	if err != nil {
+		return NoteCard{}, err
+	}
+	for _, n := range idx.Notes {
+		if pathKey(n.File) == pathKey(f) {
+			return n, nil
+		}
+	}
+	if fi, err := os.Stat(f); err != nil || fi.IsDir() {
+		return NoteCard{}, fmt.Errorf("nota não encontrada no disco: %s", file)
+	}
+	id, err := newID()
+	if err != nil {
+		return NoteCard{}, err
+	}
+	n := NoteCard{ID: id, Title: noteTitleFromFile(f), File: f, Workspace: ws, Width: 420, Height: 320}
+	idx.Notes = append(idx.Notes, n)
+	if err := saveIndex(idx); err != nil {
+		return NoteCard{}, err
+	}
+	return n, nil
+}
+
+// ObsidianVault devolve a pasta do vault do Obsidian que contém a pasta de notas ("" = não é vault do Obsidian).
+func ObsidianVault() string {
+	root := Root()
+	var obs struct {
+		Vaults map[string]struct {
+			Path string `json:"path"`
+		} `json:"vaults"`
+	}
+	readJSON(obsidianFile(), &obs)
+	best := ""
+	rootKey := pathKey(root)
+	for _, v := range obs.Vaults {
+		if v.Path == "" {
+			continue
+		}
+		vk := pathKey(v.Path)
+		rel, err := filepath.Rel(vk, rootKey)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			continue
+		}
+		if len(vk) > len(best) {
+			best = v.Path
+		}
+	}
+	if best != "" {
+		return best
+	}
+	// fallback: pasta com marcador .obsidian
+	if fi, err := os.Stat(filepath.Join(root, ".obsidian")); err == nil && fi.IsDir() {
+		return root
+	}
+	parent := filepath.Dir(root)
+	if parent != root {
+		if fi, err := os.Stat(filepath.Join(parent, ".obsidian")); err == nil && fi.IsDir() {
+			return parent
+		}
+	}
+	return ""
 }
 
 func Create(ws, title string, body *string) (NoteCard, error) {
@@ -342,16 +522,22 @@ func Create(ws, title string, body *string) (NoteCard, error) {
 	if body != nil {
 		text = *body
 	}
+	id, err := newID()
+	if err != nil {
+		return NoteCard{}, err
+	}
 	if err := writeAtomic(file, []byte(text)); err != nil {
 		return NoteCard{}, err
 	}
-	n := NoteCard{ID: newID(), Title: title, File: file, Workspace: ws, Width: 420, Height: 320}
+	n := NoteCard{ID: id, Title: title, File: file, Workspace: ws, Width: 420, Height: 320}
 	idx.Notes = append(idx.Notes, n)
-	saveIndex(idx)
+	if err := saveIndex(idx); err != nil {
+		return NoteCard{}, err
+	}
 	return n, nil
 }
 
-// Update aplica um patch parcial (id e workspace não mudam).
+// Update aplica um patch parcial (id, workspace e file não mudam).
 func Update(ws, id string, patch map[string]any) (NoteCard, error) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -365,16 +551,22 @@ func Update(ws, id string, patch map[string]any) (NoteCard, error) {
 		b, _ := json.Marshal(cur)
 		_ = json.Unmarshal(b, &m)
 		for k, v := range patch {
+			if k == "id" || k == "workspace" || k == "file" {
+				continue // campos estruturais: o renderer não escolhe o arquivo nem muda de workspace
+			}
 			m[k] = v
 		}
-		m["id"], m["workspace"] = cur.ID, cur.Workspace
+		m["id"], m["workspace"], m["file"] = cur.ID, cur.Workspace, cur.File
 		b, _ = json.Marshal(m)
 		next := cur
 		if err := json.Unmarshal(b, &next); err != nil {
 			next = cur
 		}
+		next.File = cur.File
 		idx.Notes[i] = next
-		saveIndex(idx)
+		if err := saveIndex(idx); err != nil {
+			return next, err
+		}
 		return next, nil
 	}
 	return NoteCard{}, fmt.Errorf("nota não encontrada: %s", id)
@@ -398,9 +590,11 @@ func Remove(ws, id string, deleteFile bool) error {
 		return nil
 	}
 	idx.Notes = kept
-	saveIndex(idx)
+	if err := saveIndex(idx); err != nil {
+		return err
+	}
 	if deleteFile {
-		f, err := confine(note.File)
+		f, err := confine(ws, note.File)
 		if err != nil {
 			return err
 		}
@@ -421,7 +615,7 @@ func ReadNote(ws, ref string) (Read, error) {
 	if n == nil {
 		return Read{}, fmt.Errorf("nota não encontrada: %s", ref)
 	}
-	f, err := confine(n.File)
+	f, err := confine(ws, n.File)
 	if err != nil {
 		return Read{}, err
 	}
@@ -440,7 +634,7 @@ func Write(ws, ref, text string, baseMtime *float64) (float64, error) {
 	if n == nil {
 		return 0, fmt.Errorf("nota não encontrada: %s", ref)
 	}
-	f, err := confine(n.File)
+	f, err := confine(ws, n.File)
 	if err != nil {
 		return 0, err
 	}
@@ -460,7 +654,7 @@ func Append(ws, ref, text string) (float64, error) {
 	if n == nil {
 		return 0, fmt.Errorf("nota não encontrada: %s", ref)
 	}
-	f, err := confine(n.File)
+	f, err := confine(ws, n.File)
 	if err != nil {
 		return 0, err
 	}
@@ -487,7 +681,7 @@ func RenameWorkspace(from, to string) {
 	oldDir, newDir := filepath.Join(r, a), filepath.Join(r, b)
 	mapped := map[string]string{}
 	if ents, err := os.ReadDir(oldDir); err == nil {
-		_ = os.MkdirAll(newDir, 0o755)
+		_ = os.MkdirAll(newDir, 0o700)
 		for _, e := range ents {
 			f := e.Name()
 			ext := filepath.Ext(f)
@@ -521,7 +715,7 @@ func RenameWorkspace(from, to string) {
 	}
 	_, statErr := os.Stat(indexFile(a))
 	if len(next.Notes) > 0 || statErr == nil {
-		saveIndex(next)
+		_ = saveIndex(next)
 	}
 	delete(cache, a)
 	_ = os.Remove(indexFile(a))
@@ -539,6 +733,6 @@ func DeleteWorkspace(ws string) {
 		return
 	}
 	dest := filepath.Join(rootLocked(), "_deleted", fmt.Sprintf("%s-%d", ws, time.Now().UnixMilli()))
-	_ = os.MkdirAll(filepath.Dir(dest), 0o755)
+	_ = os.MkdirAll(filepath.Dir(dest), 0o700)
 	_ = os.Rename(dir, dest)
 }

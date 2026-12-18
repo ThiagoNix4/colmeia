@@ -3,10 +3,13 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
+	"time"
 
 	"colmeia/daemon/internal/auth"
 	"colmeia/daemon/internal/term"
@@ -55,9 +58,53 @@ func defaultSock() string {
 // notifyStop: no unix a parada vem por SIGTERM.
 func notifyStop(chan<- os.Signal) {}
 
-func stopPid(pid int, _ string) error { return syscall.Kill(pid, syscall.SIGTERM) }
+// stopPid: valida lock livre e identidade do PID (pidfile velho pode apontar para um PID
+// reaproveitado por outro processo) antes de mandar SIGTERM; espera o daemon soltar o lock.
+func stopPid(pid int, pidf string) error {
+	if f, err := acquireLock(pidf); err == nil { // lock livre = daemon não está rodando
+		f.Close()
+		return errors.New("não está rodando")
+	} else if !errors.Is(err, errBusy) {
+		return err
+	}
+	if !isColmeiad(pid) {
+		return errors.New("pid não é colmeiad")
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		return err
+	}
+	for i := 0; i < 50; i++ { // shutdown gracioso solta o lock ao final
+		if f, err := acquireLock(pidf); err == nil {
+			f.Close()
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil
+}
 
-// killChildren: SIGHUP (suave) ou SIGKILL no grupo e no pid de cada card vivo.
+// isColmeiad: confere em /proc se o pid é mesmo um colmeiad (sem /proc, não dá para validar).
+func isColmeiad(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if exe, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe"); err == nil {
+		return filepath.Base(exe) == "colmeiad"
+	}
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	if err == nil {
+		parts := strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
+		if len(parts) > 0 && filepath.Base(parts[0]) == "colmeiad" {
+			return true
+		}
+	}
+	if _, err := os.Stat("/proc"); err != nil {
+		return true // sem /proc (ex.: macOS)
+	}
+	return false
+}
+
+// killChildren: SIGHUP (suave) ou SIGKILL na árvore de cada card vivo.
 func killChildren(infos []term.Info, hard bool) {
 	sig := syscall.SIGHUP
 	if hard {
@@ -65,8 +112,7 @@ func killChildren(infos []term.Info, hard bool) {
 	}
 	for _, i := range infos {
 		if i.Alive && i.Pid > 0 {
-			_ = syscall.Kill(-i.Pid, sig)
-			_ = syscall.Kill(i.Pid, sig)
+			term.SignalTree(i.Pid, sig)
 		}
 	}
 }

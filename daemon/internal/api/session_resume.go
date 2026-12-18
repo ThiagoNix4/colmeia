@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"colmeia/daemon/internal/auth"
+	"colmeia/daemon/internal/fsutil"
 )
 
 // Retomada de conversa: o card deve reabrir EXATAMENTE na última conversa. Um id fixo por card fica
@@ -32,13 +34,19 @@ func readSessionRecord(kind, cardID string) string {
 	return strings.TrimSpace(string(b))
 }
 
-func writeSessionRecord(kind, cardID, id string) {
+func writeSessionRecord(kind, cardID, id string) error {
 	f := sessionFile(kind, cardID)
-	_ = os.MkdirAll(filepath.Dir(f), 0o755)
-	tmp := f + ".tmp"
-	if os.WriteFile(tmp, []byte(id), 0o644) == nil {
-		_ = os.Rename(tmp, f)
+	dir := filepath.Dir(f)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
+	_ = os.Chmod(dir, 0o700)
+	// tmp único no mesmo dir: spawns concorrentes não disputam o mesmo .tmp
+	if err := fsutil.WriteFileAtomic(f, []byte(id), 0o600); err != nil {
+		log.Printf("registro de sessão %s/%s: %v", kind, cardID, err)
+		return err
+	}
+	return nil
 }
 
 // claudeSessionChoice decide o argumento de sessão do Claude: (flag, uuid).
@@ -166,6 +174,6 @@ func opencodeSessionFor(cardID, cwd string) string {
 		}
 	}
 	id := chooseOpencodeSession(cardID, cur, list, ok, time.Now(), others)
-	writeSessionRecord("opencode", cardID, id)
+	_ = writeSessionRecord("opencode", cardID, id)
 	return id
 }

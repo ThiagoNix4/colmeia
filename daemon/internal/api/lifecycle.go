@@ -18,6 +18,7 @@ func (s *Server) uiAttached() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.uiEver = true
+	s.sessionKeep = false // "manter ao fechar" vale só para a sessão que fechou
 	if s.uiGraceT != nil {
 		s.uiGraceT.Stop()
 		s.uiGraceT = nil
@@ -29,7 +30,7 @@ func (s *Server) uiAttached() {
 func (s *Server) uiDetached() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.uis) > 0 || !s.uiEver || store.KeepDaemon() {
+	if len(s.uis) > 0 || !s.uiEver || store.KeepDaemon() || s.sessionKeep {
 		return
 	}
 	if s.uiGraceT == nil {
@@ -41,7 +42,7 @@ func (s *Server) uiDetached() {
 func (s *Server) uiGraceFired() {
 	s.mu.Lock()
 	s.uiGraceT = nil
-	quit := len(s.uis) == 0 && s.uiEver && !store.KeepDaemon() && s.cfg.Quit != nil
+	quit := len(s.uis) == 0 && s.uiEver && !store.KeepDaemon() && !s.sessionKeep && s.cfg.Quit != nil
 	s.mu.Unlock()
 	if quit {
 		log.Printf("nenhuma UI há %s: encerrando (manter ao fechar desligado)", uiGrace)
@@ -54,6 +55,15 @@ func (s *Server) keepCmd(from, cmd string, a Args) (any, error) {
 	switch cmd {
 	case "daemon.keep.get":
 		return Args{"keep": store.KeepDaemon()}, nil
+	case "daemon.keep.session":
+		// "Manter rodando e fechar": vale só para esta sessão (não grava config.json)
+		if from != "" {
+			return nil, errors.New("daemon.keep.session: só a UI")
+		}
+		s.mu.Lock()
+		s.sessionKeep = true
+		s.mu.Unlock()
+		return Args{"keep": true}, nil
 	case "daemon.keep.set":
 		if from != "" {
 			return nil, errors.New("daemon.keep.set: só a UI")

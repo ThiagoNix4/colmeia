@@ -17,6 +17,7 @@ export default function RenameInput({
   const ref = useRef<HTMLInputElement>(null)
   const born = useRef(Date.now())
   const done = useRef(false)
+  const blurTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const finish = (v: string | null) => {
     if (done.current) return
     done.current = true
@@ -40,6 +41,7 @@ export default function RenameInput({
       cancelAnimationFrame(raf)
       clearTimeout(t1)
       clearTimeout(t2)
+      clearTimeout(blurTimer.current)
     }
   }, [])
   return (
@@ -53,7 +55,10 @@ export default function RenameInput({
       onBlur={(e) => {
         if (Date.now() - born.current < 250) {
           const el = e.currentTarget
-          setTimeout(() => !done.current && el.focus(), 0)
+          clearTimeout(blurTimer.current)
+          blurTimer.current = setTimeout(() => {
+            if (!done.current && el.isConnected) el.focus()
+          }, 0)
           return
         }
         finish(e.target.value)

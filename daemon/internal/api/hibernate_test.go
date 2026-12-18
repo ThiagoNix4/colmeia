@@ -462,11 +462,11 @@ func TestWakeSeedsBaselineAndKillDropsIt(t *testing.T) {
 	if err := s.wake("c1"); err != nil {
 		t.Fatal(err)
 	}
-	if s.baseMap()["c1"] != 2 {
-		t.Fatalf("baseline no wake: %v", s.baseMap())
+	if b, ok := s.baseAt("c1"); !ok || b != 2 {
+		t.Fatalf("baseline no wake: %v %v", b, ok)
 	}
 	_ = (waker{f, s}).Kill("c1")
-	if _, ok := s.baseMap()["c1"]; ok {
+	if _, ok := s.baseAt("c1"); ok {
 		t.Fatal("kill deve limpar baseline")
 	}
 }

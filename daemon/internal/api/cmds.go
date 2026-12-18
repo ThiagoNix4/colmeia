@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -26,27 +27,35 @@ func str(v any, name string) (string, error) {
 	return s, nil
 }
 
-func newCardID() string {
+func newCardID() (string, error) {
 	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("gerar id do card: %w", err)
+	}
+	return hex.EncodeToString(b), nil
 }
 
 type cardInfo struct {
-	ID         string `json:"id"`
-	Preset     string `json:"preset"`
-	Title      string `json:"title"`
-	Cwd        string `json:"cwd"`
-	Alive      bool   `json:"alive"`
-	ExitCode   *int   `json:"exitCode"`
-	Pid        *int   `json:"pid"`
-	Persistent bool   `json:"persistent"`
-	Linked     *bool  `json:"linked,omitempty"`
-	Hibernated bool   `json:"hibernated,omitempty"`
+	ID          string `json:"id"`
+	Preset      string `json:"preset"`
+	Title       string `json:"title"`
+	Cwd         string `json:"cwd"`
+	Alive       bool   `json:"alive"`
+	ExitCode    *int   `json:"exitCode"`
+	Pid         *int   `json:"pid"`
+	Persistent  bool   `json:"persistent"`
+	Linked      *bool  `json:"linked,omitempty"`
+	Hibernated  bool   `json:"hibernated,omitempty"`
+	LastActive  int64  `json:"lastActive,omitempty"`
+	Waiting     bool   `json:"waiting,omitempty"`
+	WaitingKind string `json:"waitingKind,omitempty"`
 }
 
 func toCard(i term.Info) cardInfo {
 	c := cardInfo{ID: i.ID, Preset: i.Preset, Title: i.Title, Cwd: i.Cwd, Alive: i.Alive, ExitCode: i.ExitCode, Persistent: i.Persistent, Hibernated: i.Hibernated}
+	if !i.LastActive.IsZero() {
+		c.LastActive = i.LastActive.UnixMilli()
+	}
 	if i.Pid > 0 {
 		p := i.Pid
 		c.Pid = &p
@@ -467,6 +476,7 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		s.setCardWs(id, "\x00detached") // L3: some de list/resolve
 		if s.noUI() {
 			s.persist(store.RemoveCard(s.workspace(), id))
+			pruneCardFallbacks()
 		}
 		s.emit(Args{"type": "removeCard", "id": id})
 		return Args{"id": id, "detached": true}, nil
@@ -515,7 +525,10 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		if err := s.checkPresetModel(presetID, model); err != nil {
 			return nil, err
 		}
-		id := newCardID()
+		id, err := newCardID()
+		if err != nil {
+			return nil, err
+		}
 		title, _ := a["title"].(string)
 		if title == "" {
 			title = label
@@ -727,15 +740,18 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 			timeout = time.Duration(numArg(a, "timeout", 600) * float64(time.Second))
 		}
 		anyMode := a["mode"] == "any"
+		ctx, cancelWait := context.WithCancel(context.Background())
+		defer cancelWait()
 		out := make(chan Args, len(ids))
 		for _, id := range ids {
-			go func(id string) { out <- waitOne(t, s.isClaudePreset, id, idle, timeout) }(id)
+			go func(id string) { out <- waitOneCtx(ctx, t, s.isClaudePreset, id, idle, timeout) }(id)
 		}
 		results := []Args{}
 		for range ids {
 			results = append(results, <-out)
 			if anyMode {
-				break // o restante termina sozinho (canal com buffer)
+				cancelWait() // encerra as goroutines dos demais cards
+				break
 			}
 		}
 		return Args{"results": results}, nil
@@ -896,24 +912,57 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if !strings.EqualFold(filepath.Ext(f), ".png") {
+			return nil, errors.New("screenshot: o arquivo precisa ter extensão .png")
+		}
 		file, _ := filepath.Abs(f)
+		roots := []string{os.TempDir()}
 		if from != "" {
-			roots := []string{os.TempDir()}
 			if i, ok := t.Get(from); ok && i.Cwd != "" {
 				roots = append(roots, i.Cwd)
 			}
-			inside := false
-			for _, r := range roots {
-				rr, _ := filepath.Abs(r)
-				rel, err := filepath.Rel(rr, file)
-				if err == nil && rel != "." && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
-					inside = true
-				}
+		} else if w := s.root(); w != "" {
+			roots = append(roots, w)
+		}
+		// resolve symlinks do destino (pai real se o arquivo ainda não existe) e valida contra as raízes reais
+		real := ""
+		if _, lerr := os.Lstat(file); lerr == nil {
+			r, err := filepath.EvalSymlinks(file)
+			if err != nil {
+				return nil, fmt.Errorf("screenshot: caminho inválido: %v", err)
 			}
-			if !inside {
-				return nil, fmt.Errorf("screenshot: caminho fora de %s", strings.Join(roots, " ou "))
+			real = r
+		} else if os.IsNotExist(lerr) {
+			parent, perr := filepath.EvalSymlinks(filepath.Dir(file))
+			if perr != nil {
+				return nil, fmt.Errorf("screenshot: pasta inválida: %v", perr)
+			}
+			real = filepath.Join(parent, filepath.Base(file))
+		} else {
+			return nil, fmt.Errorf("screenshot: caminho inválido: %v", lerr)
+		}
+		if !strings.EqualFold(filepath.Ext(real), ".png") {
+			return nil, errors.New("screenshot: o arquivo precisa ter extensão .png")
+		}
+		if st, err := os.Stat(real); err == nil && st.IsDir() {
+			return nil, errors.New("screenshot: o caminho é uma pasta")
+		}
+		inside := false
+		for _, r := range roots {
+			rr, err := filepath.EvalSymlinks(r)
+			if err != nil {
+				continue
+			}
+			rel, err := filepath.Rel(rr, real)
+			if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+				inside = true
+				break
 			}
 		}
+		if !inside {
+			return nil, fmt.Errorf("screenshot: caminho fora de %s", strings.Join(roots, " ou "))
+		}
+		file = real
 		res, err := s.askUI("screenshot", Args{"file": file})
 		if err != nil {
 			return nil, err
@@ -935,6 +984,7 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		}
 		if s.noUI() {
 			s.persist(store.RemoveCard(s.workspace(), id))
+			pruneCardFallbacks()
 		}
 		s.emit(Args{"type": "removeCard", "id": id})
 		return Args{"id": id, "killed": true}, nil
@@ -966,7 +1016,25 @@ func (s *Server) uniqueTitle(t term.Manager, title string) string {
 	return out
 }
 
+// codedError: erro com código estável para a UI (ex.: trust|menu|permission no pty.send).
+type codedError struct {
+	Code string
+	Msg  string
+}
+
+func (e *codedError) Error() string { return e.Msg }
+
+// errorCode: código do erro quando ele é um codedError ("" caso contrário).
+func errorCode(err error) string {
+	var ce *codedError
+	if errors.As(err, &ce) {
+		return ce.Code
+	}
+	return ""
+}
+
 // trustBlocked: erro se o diálogo de confiança do Claude está na tela do card.
+// O erro carrega o código (trust|menu|permission) e a mensagem real para a UI mapear.
 func trustBlocked(t term.Manager, id string) error {
 	text, _ := t.ReadScreen(id)
 	title := id
@@ -974,10 +1042,17 @@ func trustBlocked(t term.Manager, id string) error {
 		title = info.Title
 	}
 	if trustDialog(text) {
-		return fmt.Errorf("accept trust dialog in card %s", title)
+		return &codedError{Code: "trust", Msg: fmt.Sprintf("accept trust dialog in card %s", title)}
 	}
 	if line := openMenu(text); line != "" {
-		return fmt.Errorf("card %s has an open menu (%s); answer it in the card or 'colmeia key %s esc'", title, line, id)
+		return &codedError{Code: "menu", Msg: fmt.Sprintf("card %s has an open menu (%s); answer it in the card or 'colmeia key %s esc'", title, line, id)}
+	}
+	if q, _, ok := screenPrompt(text); ok {
+		msg := fmt.Sprintf("card %s is waiting for permission", title)
+		if q != "" {
+			msg = fmt.Sprintf("card %s is waiting for permission (%s)", title, q)
+		}
+		return &codedError{Code: "permission", Msg: msg + "; answer it in the card"}
 	}
 	return nil
 }

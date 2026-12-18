@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
-import type { CanvasEvent, LinkEdge, CardInfo, DaemonConnState, MemReport, NoteCard, Preset, ProviderKeyStatus, ProviderModel, ProviderStatus, SpawnRequest, TranscriptResult, UsageReport, UsageSettings, Workspace } from './types'
+import type { CanvasEvent, LinkEdge, CardInfo, DaemonConnState, MemReport, NoteCard, Preset, ProviderKeyStatus, ProviderModel, ProviderStatus, PtySendResult, SpawnRequest, TranscriptResult, UsageReport, UsageSettings, Workspace } from './types'
 
 const on = <A extends unknown[]>(channel: string, cb: (...args: A) => void) => {
   const fn = (_e: IpcRendererEvent, ...args: unknown[]) => cb(...(args as A))
@@ -11,8 +11,9 @@ const on = <A extends unknown[]>(channel: string, cb: (...args: A) => void) => {
 
 const api = {
   pty: {
-    ensure: (req: SpawnRequest): Promise<{ replay: string; info: CardInfo }> => ipcRenderer.invoke('pty:ensure', req),
-    restart: (id: string): Promise<void> => ipcRenderer.invoke('pty:restart', id),
+    ensure: (req: SpawnRequest): Promise<{ replay: string; info: CardInfo; warning?: string }> => ipcRenderer.invoke('pty:ensure', req),
+    restart: (id: string, opts?: { model?: string; effort?: string }): Promise<{ warning?: string } | null | void> =>
+      ipcRenderer.invoke('pty:restart', id, opts),
     write: (id: string, data: string) => ipcRenderer.send('pty:write', id, data),
     resize: (id: string, cols: number, rows: number) => ipcRenderer.send('pty:resize', id, cols, rows),
     kill: (id: string) => ipcRenderer.send('pty:kill', id),
@@ -20,9 +21,10 @@ const api = {
     killAll: () => ipcRenderer.send('pty:killAll'),
     setMeta: (id: string, patch: { title?: string }) => ipcRenderer.send('pty:setMeta', id, patch),
     send: (ids: string[], text: string): Promise<string[]> => ipcRenderer.invoke('pty:send', ids, text),
+    sendDetailed: (ids: string[], text: string): Promise<PtySendResult> => ipcRenderer.invoke('pty:sendDetailed', ids, text),
     list: (): Promise<CardInfo[]> => ipcRenderer.invoke('pty:list'),
     onData: (cb: (id: string, data: string) => void) => on('pty:data', cb),
-    onExit: (cb: (id: string, code: number) => void) => on('pty:exit', cb),
+    onExit: (cb: (id: string, code: number, error?: string) => void) => on('pty:exit', cb),
     onHibernated: (cb: (id: string) => void) => on('pty:hibernated', cb),
     onWoke: (cb: (id: string) => void) => on('pty:woke', cb),
     /** Card hibernado por ociosidade ou manualmente (libera RAM; a conversa é retomada ao acordar). */
@@ -90,7 +92,11 @@ const api = {
     save: (ws: Workspace) => ipcRenderer.send('ws:save', ws),
     remove: (name: string): Promise<void> => ipcRenderer.invoke('ws:delete', name),
     rename: (from: string, to: string): Promise<string> => ipcRenderer.invoke('ws:rename', from, to),
-    policy: (name: string, set?: string): Promise<string> => ipcRenderer.invoke('ws:policy', name, set)
+    policy: (name: string, set?: string): Promise<string> => ipcRenderer.invoke('ws:policy', name, set),
+    /** Organiza cards e notas em grade (tidy do daemon). */
+    tidy: (): Promise<{ cards: number; notes: number }> => ipcRenderer.invoke('ws:tidy'),
+    /** Agentes vivos por espaço de trabalho (id do ws → quantidade). */
+    live: (): Promise<Record<string, number>> => ipcRenderer.invoke('ws:live')
   },
   links: {
     set: (edges: LinkEdge[]) => ipcRenderer.send('links:set', edges)
@@ -105,7 +111,19 @@ const api = {
     read: (ws: string, ref: string): Promise<{ body: string; mtime: number }> => ipcRenderer.invoke('notes:read', ws, ref),
     write: (ws: string, ref: string, text: string, baseMtime: number): Promise<{ mtime: number }> =>
       ipcRenderer.invoke('notes:write', ws, ref, text, baseMtime),
-    root: (): Promise<string> => ipcRenderer.invoke('notes:root')
+    root: (): Promise<string> => ipcRenderer.invoke('notes:root'),
+    /** Notas cujo .md existe na pasta de notas mas foram fechadas no canvas. */
+    closed: (ws: string): Promise<{ title: string; file: string }[]> => ipcRenderer.invoke('notes:closed', ws),
+    /** Reabre no canvas uma nota fechada (volta ao índice do workspace). */
+    reopen: (ws: string, file: string): Promise<NoteCard> => ipcRenderer.invoke('notes:reopen', ws, file),
+    /** Pasta das notas deste espaço de trabalho. */
+    dir: (ws: string): Promise<string> => ipcRenderer.invoke('notes:dir', ws),
+    /** Pasta das notas + vault do Obsidian que a contém ('' se não for do Obsidian). */
+    vault: (ws: string): Promise<{ dir: string; vault: string }> => ipcRenderer.invoke('notes:vault', ws),
+    /** Abre a pasta das notas no gerenciador de arquivos. */
+    openFolder: (ws: string): Promise<void> => ipcRenderer.invoke('notes:openFolder', ws),
+    /** Abre o .md no Obsidian (só quando a pasta de notas está num vault do Obsidian). */
+    openObsidian: (ws: string, file: string): Promise<void> => ipcRenderer.invoke('notes:openObsidian', ws, file)
   },
   usage: {
     get: (): Promise<UsageReport> => ipcRenderer.invoke('usage:get'),

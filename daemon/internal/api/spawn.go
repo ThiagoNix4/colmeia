@@ -1,15 +1,19 @@
 package api
 
 import (
+	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"colmeia/daemon/internal/auth"
+	"colmeia/daemon/internal/fsutil"
 	"colmeia/daemon/internal/store"
 	"colmeia/daemon/internal/term"
 )
@@ -34,17 +38,132 @@ func statusCmd(cliDir string) string {
 	return "node " + shQuote(f)
 }
 
+// cardPresetFallback: último comando conhecido de um card, para reabrir o agente mesmo
+// depois que o preset dele foi excluído/desmarcado no Provider Hub (nunca vira shell puro).
+type cardPresetFallback struct {
+	Preset    string `json:"preset"`
+	Label     string `json:"label,omitempty"`
+	Command   string `json:"command"`
+	Tool      string `json:"tool,omitempty"`
+	Model     string `json:"model,omitempty"`
+	KeepShell bool   `json:"keepShell,omitempty"`
+}
+
+var cardFallbackMu sync.Mutex
+
+func cardFallbackFile() string { return filepath.Join(auth.ConfigDir(), "card-fallbacks.json") }
+
+func writeInternalFile(file string, b []byte) error {
+	dir := filepath.Dir(file)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(dir, 0o700)
+	}
+	return fsutil.WriteFileAtomic(file, b, 0o600)
+}
+
+func saveCardFallback(cardID string, p store.Preset) {
+	if cardID == "" || (p.Command == "" && p.Tool == "") {
+		return
+	}
+	cardFallbackMu.Lock()
+	defer cardFallbackMu.Unlock()
+	m := map[string]cardPresetFallback{}
+	if b, err := os.ReadFile(cardFallbackFile()); err == nil {
+		_ = json.Unmarshal(b, &m)
+	}
+	fb := cardPresetFallback{Preset: p.ID, Label: p.Label, Command: p.Command, Tool: p.Tool, Model: p.Model, KeepShell: p.KeepShell}
+	if cur, ok := m[cardID]; ok && cur == fb {
+		return
+	}
+	m[cardID] = fb
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		log.Printf("salvar fallback do card %s: %v", cardID, err)
+		return
+	}
+	if err := writeInternalFile(cardFallbackFile(), b); err != nil {
+		log.Printf("salvar fallback do card %s: %v", cardID, err)
+	}
+}
+
+// pruneCardFallbacks: remove do card-fallbacks.json entradas de cards que já não existem
+// em nenhum workspace (chamado depois de salvar/apagar workspace).
+func pruneCardFallbacks() {
+	keep := map[string]bool{}
+	for _, id := range store.AllCardIDs() {
+		keep[id] = true
+	}
+	cardFallbackMu.Lock()
+	defer cardFallbackMu.Unlock()
+	b, err := os.ReadFile(cardFallbackFile())
+	if err != nil {
+		return
+	}
+	m := map[string]cardPresetFallback{}
+	if json.Unmarshal(b, &m) != nil {
+		return
+	}
+	changed := false
+	for id := range m {
+		if !keep[id] {
+			delete(m, id)
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	out, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		log.Printf("podar fallbacks dos cards: %v", err)
+		return
+	}
+	if err := writeInternalFile(cardFallbackFile(), out); err != nil {
+		log.Printf("podar fallbacks dos cards: %v", err)
+	}
+}
+
+func cardFallback(cardID string) (store.Preset, bool) {
+	if cardID == "" {
+		return store.Preset{}, false
+	}
+	cardFallbackMu.Lock()
+	defer cardFallbackMu.Unlock()
+	b, err := os.ReadFile(cardFallbackFile())
+	if err != nil {
+		return store.Preset{}, false
+	}
+	var m map[string]cardPresetFallback
+	if json.Unmarshal(b, &m) != nil {
+		return store.Preset{}, false
+	}
+	fb, ok := m[cardID]
+	if !ok || (fb.Command == "" && fb.Tool == "") {
+		return store.Preset{}, false
+	}
+	return store.Preset{ID: fb.Preset, Label: fb.Label, Command: fb.Command, Tool: fb.Tool, Model: fb.Model, KeepShell: fb.KeepShell}, true
+}
+
 // writeClaudeSettings gera (atômico) o settings do Claude Code com a statusline do Colmeia.
 func writeClaudeSettings(cliDir string) string {
 	file := filepath.Join(auth.ConfigDir(), "claude-settings.json")
-	_ = os.MkdirAll(filepath.Dir(file), 0o755)
 	set := map[string]any{"statusLine": map[string]any{"type": "command", "command": statusCmd(cliDir)}}
 	if lean {
 		set["permissions"] = map[string]any{"deny": []string{"Artifact", "mcp__claude_ai_Claude_Docs", "ScheduleWakeup", "SendFeedback"}}
 	}
-	b, _ := jsonIndent(set)
-	tmp := file + ".tmp"
-	if os.WriteFile(tmp, b, 0o644) != nil || os.Rename(tmp, file) != nil {
+	b, err := jsonIndent(set)
+	if err != nil {
+		log.Printf("claude-settings.json: %v", err)
+		return ""
+	}
+	if cur, err := os.ReadFile(file); err == nil && string(cur) == string(b) {
+		return file // sem mudança: não reescreve a cada spawn
+	}
+	if err := writeInternalFile(file, b); err != nil {
+		log.Printf("claude-settings.json: %v", err)
 		return ""
 	}
 	return file
@@ -80,6 +199,8 @@ type spawnIn struct {
 	FreshBefore int64 `json:"freshBefore"`
 	// Model: sobrescreve o modelo do preset (claude: --model; opencode: mini -m).
 	Model string `json:"model"`
+	// Effort: nível de esforço do card (claude: --effort; codex: -c model_reasoning_effort=).
+	Effort string `json:"effort"`
 	// KeepSession: recuperação de servidor compartilhado mantém o id de sessão já registrado do card.
 	KeepSession bool `json:"-"`
 	// ForceStandalone: religa o card em --standalone (sem servidor compartilhado).
@@ -91,9 +212,19 @@ type spawnIn struct {
 var (
 	modelOK   = regexp.MustCompile(`^[A-Za-z0-9._:/@#\[\]-]+$`)
 	modelFlag = regexp.MustCompile(`\s(--model|-m)(\s+|=)\S+`)
+	// effortRe: níveis aceitos pelo Claude Code (--effort / /effort).
+	claudeEffortRe  = regexp.MustCompile(`^(low|medium|high|xhigh|max)$`)
+	codexEffortRe   = regexp.MustCompile(`^(low|medium|high)$`)
+	effortFlagRe    = regexp.MustCompile(`\s+--effort(?:=|\s+)\S+`)
+	codexEffortFlag = regexp.MustCompile(`\s+-c\s+model_reasoning_effort=\S+`)
 )
 
-// withModel troca/insere o modelo no comando de claude (--model) ou opencode (-m).
+func validEffort(e string) bool {
+	return claudeEffortRe.MatchString(strings.TrimSpace(e))
+}
+
+// withModel troca/insere o modelo no comando de claude (--model), opencode (-m), codex (-m) ou gemini (-m).
+// No Claude, "default" remove o --model para voltar ao modelo padrão.
 func withModel(cmd, model string) string {
 	model = strings.TrimSpace(model)
 	f := strings.Fields(cmd)
@@ -104,7 +235,7 @@ func withModel(cmd, model string) string {
 	switch f[0] {
 	case "claude":
 		flag = "--model"
-	case "opencode":
+	case "opencode", "codex", "gemini":
 		flag = "-m"
 	default:
 		return cmd
@@ -118,11 +249,51 @@ func withModel(cmd, model string) string {
 		flag = "mini -m"
 	}
 	rest = modelFlag.ReplaceAllString(rest, "")
+	if f[0] == "claude" && model == "default" {
+		return f[0] + rest
+	}
 	return f[0] + " " + flag + " " + model + rest
+}
+
+// withEffort aplica o esforço no comando: claude --effort <nível>; codex -c model_reasoning_effort=<nível>.
+func withEffort(cmd, effort string) string {
+	effort = strings.TrimSpace(effort)
+	if effort == "" {
+		return cmd
+	}
+	f := strings.Fields(cmd)
+	if len(f) == 0 {
+		return cmd
+	}
+	switch f[0] {
+	case "claude":
+		if !claudeEffortRe.MatchString(effort) {
+			return cmd
+		}
+		rest := strings.TrimPrefix(strings.TrimLeft(cmd, " \t\r\n"), f[0])
+		rest = effortFlagRe.ReplaceAllString(rest, "")
+		return f[0] + " --effort " + effort + rest
+	case "codex":
+		if !codexEffortRe.MatchString(effort) {
+			return cmd
+		}
+		rest := strings.TrimPrefix(strings.TrimLeft(cmd, " \t\r\n"), f[0])
+		rest = codexEffortFlag.ReplaceAllString(rest, "")
+		return f[0] + " -c model_reasoning_effort=" + effort + rest
+	default:
+		return cmd
+	}
 }
 
 // buildSpawn monta o SpawnReq (shell de login, comando do preset, env do card).
 func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
+	req, _ := s.buildSpawnWarn(in)
+	return req
+}
+
+// buildSpawnWarn: como buildSpawn, devolvendo também um aviso quando o preset do card sumiu
+// e ele abriu com o último comando conhecido (ou sem comando, se nunca foi salvo).
+func (s *Server) buildSpawnWarn(in spawnIn) (term.SpawnReq, string) {
 	s.mu.Lock()
 	var preset *store.Preset
 	for i := range s.presets {
@@ -131,9 +302,15 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 		}
 	}
 	s.mu.Unlock()
+	warning := ""
 	if preset == nil {
 		if lp, ok := store.LegacyPreset(in.Preset); ok { // cards antigos claude-haiku/sonnet/opus
 			preset = &lp
+		} else if fp, ok := cardFallback(in.ID); ok {
+			preset = &fp
+			warning = "O modelo salvo deste agente foi removido. Mantive o último comando conhecido para ele continuar funcionando; escolha outro modelo no menu Agentes."
+		} else if in.Preset != "" && in.Preset != "shell" {
+			warning = "O modelo salvo deste agente foi removido e não há comando anterior guardado; o card abrirá como terminal comum."
 		}
 	}
 	shell, shellArgs := term.DefaultShell()
@@ -152,8 +329,18 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 			in.Model = store.CardModel(in.ID)
 		}
 	}
+	if in.Effort == "" {
+		s.mu.Lock()
+		in.Effort = s.cardEffort[in.ID]
+		s.mu.Unlock()
+		if in.Effort == "" { // daemon reiniciado: lê do registro do card no workspace
+			in.Effort = store.CardEffort(in.ID)
+		}
+	}
 	if preset != nil && preset.Command != "" {
+		saveCardFallback(in.ID, *preset) // garante reabrir o agente mesmo se o preset for excluído/desmarcado
 		cmd := withModel(strings.ReplaceAll(preset.Command, "{docs}", docsArg(s.cfg.DocsDir)), in.Model)
+		cmd = withEffort(cmd, in.Effort)
 		cmd = withClaudeSettings(cmd, writeClaudeSettings(s.cfg.CliDir))
 		if c := claudeSessionArg(cmd, in.ID, cwd); c != cmd {
 			cmd, agent = c, true
@@ -285,7 +472,7 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 	if in.FreshBefore > 0 && restartOnReopen {
 		req.FreshBefore = time.UnixMilli(in.FreshBefore)
 	}
-	return req
+	return req, warning
 }
 
 // pathEnvKey: chave do PATH no env herdado. No Windows (case-insensitive) escolhe de forma
@@ -312,10 +499,11 @@ func pathEnvKey(env map[string]string) string {
 	return keys[0]
 }
 
-// docsArg: no Windows (PowerShell) ' vira ” dentro de aspas simples.
+// docsArg: o preset coloca {docs} dentro de aspas simples; escapa ' conforme o shell.
+// Windows (PowerShell): ' vira ”; Unix (sh/bash): ' vira '\”.
 func docsArg(d string) string {
 	if runtime.GOOS == "windows" {
 		return strings.ReplaceAll(d, "'", "''")
 	}
-	return d
+	return strings.ReplaceAll(d, "'", `'\''`)
 }

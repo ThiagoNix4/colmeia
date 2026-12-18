@@ -17,8 +17,8 @@ export default function MemMeter() {
   const usedPct = 100 - (m.availMB / m.totalMB) * 100
   const t = m.availMB < m.lowMB ? 'bad' : m.availMB < m.lowMB * 1.5 ? 'warn' : 'ok'
   const tip =
-    `RAM livre: ${fmtMB(m.availMB)} de ${fmtMB(m.totalMB)}\nCards: ${fmtMB(cards)}` +
-    (t === 'bad' ? '\nRAM apertada: agentes parados há 30 s+ hibernam para liberar memória' : '')
+    `Memória livre: ${fmtMB(m.availMB)} de ${fmtMB(m.totalMB)}\nCartões: ${fmtMB(cards)}` +
+    (t === 'bad' ? '\nMemória apertada: agentes parados há 30 s ou mais hibernam para liberar memória' : '')
   return (
     <span className="chip mem-chip" title={tip}>
       <MemoryStick size={15} />

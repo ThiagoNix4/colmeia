@@ -44,7 +44,8 @@ var (
 )
 
 // opencodeHelp: saída de "opencode --help"; vazio se não achar ou travar. Roda uma vez por
-// versão instalada (cache por caminho+data do arquivo) e sem janela de console no Windows.
+// versão instalada (cache por caminho+data do arquivo), sem segurar o mutex durante o exec.
+// Erro/timeout (ou saída sem ajuda plausível) não é cacheado: o próximo spawn tenta de novo.
 func opencodeHelp() string {
 	bin, err := exec.LookPath("opencode")
 	if err != nil {
@@ -55,17 +56,27 @@ func opencodeHelp() string {
 		key += "|" + st.ModTime().String()
 	}
 	helpMu.Lock()
-	defer helpMu.Unlock()
-	if out, ok := helpCache[key]; ok {
+	out, ok := helpCache[key]
+	helpMu.Unlock()
+	if ok {
 		return out
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c := exec.CommandContext(ctx, bin, "--help")
 	hideWindow(c)
-	out, _ := c.CombinedOutput()
-	helpCache[key] = string(out)
-	return string(out)
+	b, err := c.CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	s := string(b)
+	if strings.TrimSpace(s) == "" || !strings.Contains(s, "-") {
+		return ""
+	}
+	helpMu.Lock()
+	helpCache[key] = s
+	helpMu.Unlock()
+	return s
 }
 
 // opencodeSessionArg: cada card tem sua conversa no opencode ("--session" cria se não existir e

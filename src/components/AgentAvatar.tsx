@@ -17,7 +17,7 @@ export function AgentAvatar({ preset, presetId, size = 30 }: { preset?: Preset; 
   }
   return (
     <span className="avatar" style={{ width: size, height: size }} aria-hidden="true">
-      <ProviderIcon id={tool} size={size} />
+      <ProviderIcon id={tool} size={size} model={preset?.model} />
     </span>
   )
 }

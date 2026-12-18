@@ -2,16 +2,21 @@
 
 package api
 
-import "os/exec"
+import (
+	"os/exec"
+	"syscall"
+
+	"colmeia/daemon/internal/term"
+)
 
 // hideWindow: só o Windows abre janela de console para processos filhos.
 func hideWindow(*exec.Cmd) {}
 
-// bindTree: fora do Windows o órfão é tratado por ocReapOrphans (pidfile); aqui só mata o processo.
+// bindTree: derruba o processo e toda a árvore (descendentes lidos de /proc, grupo e pid).
 func bindTree(c *exec.Cmd) (kill func()) {
 	return func() {
 		if c.Process != nil {
-			_ = c.Process.Kill()
+			term.SignalTree(c.Process.Pid, syscall.SIGTERM)
 		}
 	}
 }
