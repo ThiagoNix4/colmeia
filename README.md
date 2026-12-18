@@ -9,6 +9,12 @@ Feito para Linux (testado no Arch, Wayland/GNOME), com versão beta para Windows
 - Go 1.22+ (compila o daemon `colmeiad`)
 - Opcional: `claude` (Claude Code) e `opencode` no PATH
 
+## Novidades da 0.5.5
+- **Escolha de modelo redesenhada:** recomendados no topo, nomes limpos, selo grátis discreto e grupos organizados.
+- **Editar agente mais claro:** título, lista de modelos com busca, "Avançado" recolhível, aviso de salvo e botão direito com Editar/Excluir.
+
+Detalhes em [docs/dev/release-notes-0.5.5.md](docs/dev/release-notes-0.5.5.md).
+
 ## Novidades da 0.5.4
 - **Chat completo para agentes do opencode** e **seletor de modelo novo** (provedor, cartões de modelo, busca, esforço e velocidade).
 - **Barra de cima mais limpa** (sem medidores de uso e de memória) e ícones oficiais dos provedores.

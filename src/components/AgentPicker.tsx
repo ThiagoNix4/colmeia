@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { ProviderModel, ProviderStatus } from '../../electron/types'
 import { INSTALL, LOGIN_HINT } from './providerInfo'
-import { ChevronLeft, Loader2, Search, Star, TerminalSquare } from './icons'
+import { ChevronLeft, Loader2, Search, TerminalSquare } from './icons'
 import { ProviderIcon } from './ProviderIcon'
+import { ModelRow, buildModelLayout, providerShortName } from './modelUi'
 
 interface Props {
   onNewCard: (presetId: string) => void
@@ -44,12 +45,8 @@ const statusTone = (status: ProviderStatus['status']) => {
   }
 }
 
-// o selo "Grátis" já diz isso: tira o "Free"/"(free)" do fim do nome
-const shortName = (m: ProviderModel) => {
-  const name = m.name || m.id
-  if (!m.free) return name
-  return name.replace(/\s*[(-]?\s*free\s*\)?$/i, '') || name
-}
+// lista vazia estável (evita recriar array em cada render)
+const EMPTY_MODELS: ProviderModel[] = []
 
 export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
   const [providers, setProviders] = useState<ProviderStatus[] | null>(null)
@@ -135,31 +132,21 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
   }, [selected])
 
   const current = providers?.find((p) => p.id === selected)
-  const list = models[selected] ?? []
-  const filtered = useMemo(() => {
-    const f = filter.trim().toLowerCase()
-    if (!f) return list
-    return list.filter(
-      (m) =>
-        (m.name || '').toLowerCase().includes(f) ||
-        m.id.toLowerCase().includes(f) ||
-        (m.groupLabel || '').toLowerCase().includes(f)
-    )
-  }, [list, filter])
+  const list = models[selected] ?? EMPTY_MODELS
+  const layout = useMemo(() => buildModelLayout(list, selected, filter), [list, selected, filter])
 
   // mantém o destaque dentro da lista visível (volta ao primeiro quando troca provider/filtro)
   useEffect(() => {
-    const ids = new Set(filtered.map((m) => m.id))
-    setHighlight((h) => (h && ids.has(h) ? h : filtered[0]?.id ?? null))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, filter, models])
+    const ids = new Set(layout.nav.map((m) => m.id))
+    setHighlight((h) => (h && ids.has(h) ? h : layout.nav[0]?.id ?? null))
+  }, [layout])
 
   // rola a linha destacada para dentro da área visível
   useEffect(() => {
     if (!highlight) return
     const el = listRef.current?.querySelector(`[data-id="${highlight}"]`)
     el?.scrollIntoView({ block: 'nearest' })
-  }, [highlight])
+  }, [highlight, layout])
 
   const selectProvider = (id: string) => {
     setSelected(id)
@@ -181,10 +168,11 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
   }
 
   const move = (dir: number) => {
-    if (!filtered.length) return
-    const idx = highlight ? filtered.findIndex((m) => m.id === highlight) : -1
-    const next = Math.min(filtered.length - 1, Math.max(0, idx + dir))
-    setHighlight(filtered[next].id)
+    const nav = layout.nav
+    if (!nav.length) return
+    const idx = highlight ? nav.findIndex((m) => m.id === highlight) : -1
+    const next = Math.min(nav.length - 1, Math.max(0, idx + dir))
+    setHighlight(nav[next].id)
   }
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -200,56 +188,16 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
     }
   }
 
-  // mostra o id como segunda linha só quando agrega (sempre p/ opencode, nunca p/ claude)
-  const showId = (m: ProviderModel) => {
-    if (selected.startsWith('claude')) return false
-    if (selected.startsWith('opencode')) return true
-    return (m.name || m.id) !== m.id
-  }
-
-  // agrupa as linhas por `group`, inserindo o cabeçalho de seção a cada mudança
-  const rows: React.ReactNode[] = []
-  let lastGroup = ''
-  for (const m of filtered) {
-    if (m.group !== lastGroup) {
-      lastGroup = m.group
-      rows.push(
-        <div key={`g-${m.group}`} className="ap-group">
-          {m.groupLabel || m.group}
-        </div>
-      )
-    }
-    rows.push(
-      <button
-        key={m.id}
-        data-id={m.id}
-        className={`ap-model${highlight === m.id ? ' on' : ''}`}
-        disabled={opening !== null}
-        title={opening !== null && opening !== m.id ? 'Espere o modelo atual abrir' : undefined}
-        onClick={() => void choose(selected, m.id)}
-        onMouseEnter={() => setHighlight(m.id)}
-      >
-        <span className="radio" />
-        <span className="ap-model-body">
-          <span className="ap-model-top">
-            <span className="ap-model-name">{shortName(m)}</span>
-            {m.hint && <span className="ap-model-hint">{m.hint}</span>}
-          </span>
-          {showId(m) && <span className="ap-model-id">{m.id}</span>}
-        </span>
-        {opening === m.id ? (
-          <span className="ap-opening">
-            <Loader2 size={13} className="spin" /> abrindo…
-          </span>
-        ) : (
-          <>
-            {m.free && <span className="ap-tag-free">Grátis</span>}
-            {m.selected && <Star size={13} className="ap-star" />}
-          </>
-        )}
-      </button>
-    )
-  }
+  const rowProps = (m: ProviderModel) => ({
+    model: m,
+    dataId: m.id,
+    active: highlight === m.id,
+    opening: opening === m.id,
+    disabled: opening !== null,
+    title: opening !== null && opening !== m.id ? 'Espere o modelo atual abrir' : `${m.name || m.id}\n${m.id}`,
+    onClick: () => void choose(selected, m.id),
+    onMouseEnter: () => setHighlight(m.id)
+  })
 
   return (
     <div className="ap-picker">
@@ -260,7 +208,7 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
         <span>Novo agente</span>
       </div>
       <div className="ap-body">
-        <div className="ap-rail">
+        <div className="ap-rail" role="tablist" aria-label="Provedores">
           {!providers && !loadErr && <Loader2 size={16} className="spin ap-rail-loading" />}
           {!providers && loadErr && (
             <div className="ap-rail-error" title={loadErr}>
@@ -270,13 +218,18 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
           {providers?.map((p) => (
             <button
               key={p.id}
+              role="tab"
+              aria-selected={selected === p.id}
               className={`ap-rail-btn${selected === p.id ? ' on' : ''}`}
               onClick={() => selectProvider(p.id)}
               title={`${p.label} · ${statusText(p.status)}`}
               aria-label={`${p.label} · ${statusText(p.status)}`}
             >
-              <ProviderIcon id={p.id} size={20} />
-              <span className={`ap-dot ${statusTone(p.status)}`} />
+              <span className="ap-rail-icon">
+                <ProviderIcon id={p.id} size={22} />
+                <span className={`ap-dot ${statusTone(p.status)}`} />
+              </span>
+              <span className="ap-rail-label">{providerShortName(p.id, p.label)}</span>
             </button>
           ))}
         </div>
@@ -325,8 +278,41 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
                     </div>
                   ) : (
                     <div className="ap-models-list" ref={listRef}>
-                      {rows}
-                      {filtered.length === 0 && <div className="ap-loading">Nenhum modelo encontrado</div>}
+                      {layout.recommended.length > 0 && (
+                        <>
+                          <div className="ap-group ap-group-rec">
+                            <span className="ap-group-title">Recomendados</span>
+                            <span className="ap-group-line" />
+                          </div>
+                          {layout.recommended.map(({ model: m, reason }) => (
+                            <ModelRow
+                              key={`rec-${m.id}`}
+                              {...rowProps(m)}
+                              description={reason}
+                              showFree={false}
+                              className="ap-rec"
+                            />
+                          ))}
+                        </>
+                      )}
+                      {layout.groups.map((g) => (
+                        <Fragment key={`g-${g.key}`}>
+                          <div className="ap-group">
+                            <span className="ap-group-title">
+                              {g.label}
+                              {g.allFree ? ' · grátis' : ''}
+                            </span>
+                            <span className="ap-group-count">
+                              {g.models.length} {g.models.length === 1 ? 'modelo' : 'modelos'}
+                            </span>
+                            <span className="ap-group-line" />
+                          </div>
+                          {g.models.map((m) => (
+                            <ModelRow key={m.id} {...rowProps(m)} showFree={!g.allFree} />
+                          ))}
+                        </Fragment>
+                      ))}
+                      {layout.nav.length === 0 && <div className="ap-loading">Nenhum modelo encontrado</div>}
                     </div>
                   )}
                 </>

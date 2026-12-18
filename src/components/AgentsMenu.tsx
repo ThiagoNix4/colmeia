@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useStore } from '../store'
 import type { AgentTool, Preset, ProviderModel } from '../../electron/types'
 import AgentPicker from './AgentPicker'
-import { ChevronDown, Pencil, Plus, Trash2 } from './icons'
+import { ChevronDown, Pencil, Plus, Search, Trash2 } from './icons'
 import { ProviderIcon } from './ProviderIcon'
+import { ModelRow, buildModelLayout, modelDescription, shortModelName, supportsModelList } from './modelUi'
 import { toast } from '../toast'
 import { errorText } from '../errors'
 import { askConfirm } from '../confirm'
@@ -16,7 +18,7 @@ interface Props {
 const TOOLS: { id: AgentTool; label: string; bin: string; flag: string; example: string; help?: string }[] = [
   { id: 'claude', label: 'Claude Code', bin: 'claude', flag: '--model', example: 'fable, opus, sonnet, haiku' },
   { id: 'opencode', label: 'opencode', bin: 'opencode', flag: '-m', example: 'opencode/big-pickle',
-    help: 'Nome exato do modelo no formato provedor/modelo. Ex.: opencode/big-pickle (OpenCode Zen, grátis) ou opencode-go/kimi-k3 (plano OpenCode Go).' },
+    help: 'Formato provedor/modelo. Ex.: opencode/big-pickle (grátis) ou opencode-go/kimi-k3.' },
   { id: 'codex', label: 'Codex', bin: 'codex', flag: '-m', example: 'gpt-5-codex' },
   { id: 'gemini', label: 'Gemini', bin: 'gemini', flag: '-m', example: 'gemini-2.5-pro' },
   { id: 'custom', label: 'Personalizado', bin: '', flag: '', example: '' }
@@ -122,8 +124,19 @@ export default function AgentsMenu({ onNewCard }: Props) {
   const [draft, setDraft] = useState<Draft | null>(null)
   const [picker, setPicker] = useState(false)
   const [confirmId, setConfirmId] = useState<string | null>(null)
+  const [ctxMenu, setCtxMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  // seletor de modelo do formulário
+  const [modelsBy, setModelsBy] = useState<Record<string, ProviderModel[]>>({})
+  const [modelAttempt, setModelAttempt] = useState(0)
+  const [modelErr, setModelErr] = useState('')
+  const [modelOpen, setModelOpen] = useState(false)
+  const [modelQuery, setModelQuery] = useState('')
+  const [modelOther, setModelOther] = useState(false)
+  const [modelPanelPos, setModelPanelPos] = useState<{ left: number; top: number; width: number; up: boolean } | null>(null)
   const [error, setError] = useState('')
   const root = useRef<HTMLDivElement>(null)
+  const modelBtnRef = useRef<HTMLButtonElement>(null)
+  const modelPanelRef = useRef<HTMLDivElement>(null)
   const hasDraft = draft !== null
   // Gerente selecionado no canvas: oferece ligar o novo agente a ele
   const managerId = useStore((s) => {
@@ -143,10 +156,15 @@ export default function AgentsMenu({ onNewCard }: Props) {
   useEffect(() => {
     if (!open) return
     const onDown = (e: MouseEvent) => {
-      if (root.current && !root.current.contains(e.target as Node)) close()
+      const t = e.target as Node
+      // menus em portal (fora do popup no DOM) não fecham o menu inteiro
+      if (t instanceof Element && t.closest('.mpick-panel, .agent-ctx')) return
+      if (root.current && !root.current.contains(t)) close()
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
+      if (ctxMenu) { setCtxMenu(null); return }
+      if (modelOpen) { setModelOpen(false); return }
       if (hasDraft) { setDraft(null); setError('') }
       else if (picker) { setPicker(false); setError('') }
       else close()
@@ -157,13 +175,28 @@ export default function AgentsMenu({ onNewCard }: Props) {
       document.removeEventListener('mousedown', onDown)
       document.removeEventListener('keydown', onKey)
     }
-  }, [open, hasDraft, picker])
+  }, [open, hasDraft, picker, ctxMenu, modelOpen])
+
+  // fecha o menu de botão direito ao clicar fora
+  useEffect(() => {
+    if (!ctxMenu) return
+    const onDown = (e: MouseEvent) => {
+      if ((e.target as Element | null)?.closest?.('.agent-ctx')) return
+      setCtxMenu(null)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [ctxMenu])
 
   const close = (launched = false) => {
     setOpen(false)
     setDraft(null)
     setPicker(false)
     setConfirmId(null)
+    setCtxMenu(null)
+    setModelOpen(false)
+    setModelQuery('')
+    setModelOther(false)
     setError('')
     window.dispatchEvent(new CustomEvent('colmeia:agents-closed', { detail: { launched } }))
   }
@@ -186,6 +219,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
   }
 
   const edit = (p: Preset) => {
+    setCtxMenu(null)
     if (p.configurable) {
       const t = p.tool && p.tool !== 'custom' ? p.tool : 'claude'
       const manager = p.id === 'claude-manager'
@@ -259,6 +293,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
       if (await persist([...overrides(item), ...rest])) {
         setDraft(null)
         setError('')
+        toast.ok('Agente salvo')
       }
       return
     }
@@ -273,6 +308,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
     if (await persist([...cfg, ...list])) {
       setDraft(null)
       setError('')
+      toast.ok('Agente salvo')
     }
   }
 
@@ -283,6 +319,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
     if (await persist([...overrides({ ...g, reset: true }), ...rest])) {
       setDraft(null)
       setError('')
+      toast.ok('Agente salvo')
     }
   }
 
@@ -311,8 +348,24 @@ export default function AgentsMenu({ onNewCard }: Props) {
     close(true)
   }
 
+  const openCtx = (e: React.MouseEvent, p: Preset, editable: boolean) => {
+    if (!editable && !p.configurable) return
+    e.preventDefault()
+    setConfirmId(null)
+    setCtxMenu({
+      id: p.id,
+      x: Math.min(e.clientX, window.innerWidth - 150),
+      y: Math.min(e.clientY, window.innerHeight - 110)
+    })
+  }
+
   const row = (p: Preset, editable: boolean) => (
-    <div key={p.id} className="agent-row" style={{ ['--accent' as string]: p.color }}>
+    <div
+      key={p.id}
+      className="agent-row"
+      style={{ ['--accent' as string]: p.color }}
+      onContextMenu={(e) => openCtx(e, p, editable)}
+    >
       {confirmId === p.id ? (
         <div className="agent-confirm">
           <span>Excluir "{p.label}"?</span>
@@ -330,8 +383,8 @@ export default function AgentsMenu({ onNewCard }: Props) {
           </button>
           {(editable || p.configurable) && (
             <span className="agent-actions">
-              <button className="icon" title="Editar" aria-label="Editar" onClick={() => edit(p)}><Pencil size={14} /></button>
-              {editable && <button className="icon danger" title="Excluir" aria-label="Excluir" onClick={() => setConfirmId(p.id)}><Trash2 size={14} /></button>}
+              <button className="icon agent-edit" title="Editar" aria-label="Editar" onClick={() => edit(p)}><Pencil size={14} /></button>
+              {editable && <button className="icon danger agent-del" title="Excluir" aria-label="Excluir" onClick={() => { setCtxMenu(null); setConfirmId(p.id) }}><Trash2 size={14} /></button>}
             </span>
           )}
         </>
@@ -340,34 +393,109 @@ export default function AgentsMenu({ onNewCard }: Props) {
   )
 
   const tool = TOOLS.find((t) => t.id === draft?.tool)
-  // modelo via <select> para claude/opencode/codex; "outro…" volta ao campo livre
-  const modelFromList = draft?.tool === 'claude' || draft?.tool === 'opencode' || draft?.tool === 'codex'
-  const [toolModels, setToolModels] = useState<{ tool: AgentTool | ''; list: ProviderModel[] }>({ tool: '', list: [] })
-  const [modelOther, setModelOther] = useState(false)
+  // a lista vem do daemon só para claude/opencode/codex (os ids de provedor aceitos lá)
+  const modelFromList = !!draft && supportsModelList(draft.tool)
+  const modelProvider = draft?.tool ?? ''
+  const modelList = modelFromList ? modelsBy[modelProvider] ?? [] : []
+  const modelLoading = modelFromList && !modelsBy[modelProvider] && !modelErr
+  const modelLayout = buildModelLayout(modelList, modelProvider, modelQuery)
+  const selectedModel = draft?.model ? modelList.find((m) => m.id === draft.model) : undefined
+  const currentUnknown = !!draft?.model && !selectedModel && !modelLoading && !modelErr
+
+  // reseta o seletor ao trocar de agente/ferramenta
   useEffect(() => {
     setModelOther(false)
+    setModelOpen(false)
+    setModelQuery('')
+    setModelErr('')
   }, [draft?.id, draft?.tool])
+
+  // busca a lista uma vez por provedor (guarda em cache para reabrir instantâneo)
   useEffect(() => {
-    if (!modelFromList || !draft) {
-      setToolModels({ tool: '', list: [] })
-      return
-    }
-    let live = true
+    if (!draft || !supportsModelList(draft.tool)) return
     const t = draft.tool
-    setToolModels({ tool: t, list: [] })
+    if (modelsBy[t]) return
+    let live = true
+    setModelErr('')
     window.canvas.providers
       .models(t)
-      .then((r) => live && setToolModels({ tool: t, list: r.models }))
+      .then((r) => {
+        if (!live) return
+        setModelsBy((m) => ({ ...m, [t]: r.models ?? [] }))
+      })
       .catch((e) => {
         if (!live) return
-        setToolModels({ tool: t, list: [] })
+        setModelErr(errorText(e))
         toast.erro(`Não consegui carregar os modelos de ${t}: ${errorText(e)}`)
       })
     return () => {
       live = false
     }
-  }, [modelFromList, draft?.tool])
-  const modelList = toolModels.tool === draft?.tool ? toolModels.list : []
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft?.id, draft?.tool, modelAttempt])
+
+  // fecha a lista de modelos ao clicar fora dela
+  useEffect(() => {
+    if (!modelOpen) return
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node
+      const el = root.current?.querySelector('.mpick')
+      if (el?.contains(t) || modelPanelRef.current?.contains(t)) return
+      setModelOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [modelOpen])
+
+  // posiciona a lista flutuante logo abaixo do campo (ou acima, se não couber embaixo)
+  useLayoutEffect(() => {
+    if (!modelOpen) {
+      setModelPanelPos(null)
+      return
+    }
+    const margin = 8
+    const gap = 4
+    const place = () => {
+      const btn = modelBtnRef.current
+      const panel = modelPanelRef.current
+      if (!btn || !panel) return
+      const r = btn.getBoundingClientRect()
+      const W = r.width
+      const H = Math.max(0, Math.min(panel.offsetHeight || 320, 320))
+      const below = window.innerHeight - r.bottom - gap - margin
+      const above = r.top - gap - margin
+      const up = below < H && above > below
+      let top = up ? r.top - gap - H : r.bottom + gap
+      top = Math.max(margin, Math.min(top, Math.max(margin, window.innerHeight - H - margin)))
+      const maxLeft = Math.max(margin, window.innerWidth - W - margin)
+      const left = Math.max(margin, Math.min(r.left, maxLeft))
+      setModelPanelPos((cur) =>
+        cur && cur.left === left && cur.top === top && cur.width === W && cur.up === up ? cur : { left, top, width: W, up }
+      )
+    }
+    place()
+    const panel = modelPanelRef.current
+    let ro: ResizeObserver | null = null
+    if (panel && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(place)
+      ro.observe(panel)
+    }
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  }, [modelOpen, modelQuery, modelLoading, modelErr, modelLayout.groups.length, modelLayout.recommended.length, modelLayout.nav.length])
+
+  const pickModel = (id: string) => {
+    patch({ model: id })
+    setModelOpen(false)
+    setModelQuery('')
+  }
+
+  const ctxPreset = ctxMenu ? presets.find((p) => p.id === ctxMenu.id) : null
 
   return (
     <div className="agents" ref={root}>
@@ -399,6 +527,9 @@ export default function AgentsMenu({ onNewCard }: Props) {
             />
           ) : draft ? (
             <form className="agent-form" onSubmit={(e) => { e.preventDefault(); void save() }}>
+              <div className="agent-form-title">
+                {draft.id ? `Editar «${draft.label || 'agente'}»` : 'Novo agente'}
+              </div>
               {(!draft.manager || draft.builtin) && (
                 <label>Nome
                   <input autoFocus value={draft.label} placeholder={defaultName(draft.tool, draft.model)} onChange={(e) => patch({ label: e.target.value })} />
@@ -410,30 +541,185 @@ export default function AgentsMenu({ onNewCard }: Props) {
                 </select>
               </label>
               {draft.tool !== 'custom' && (
-                <label>Modelo
+                <div className="agent-field">
+                  <span className="agent-field-label">Modelo</span>
                   {modelFromList && !modelOther ? (
-                    <select
-                      value={draft.model}
-                      onChange={(e) => {
-                        if (e.target.value === '__other__') {
-                          setModelOther(true)
-                        } else {
-                          patch({ model: e.target.value })
-                        }
-                      }}
-                    >
-                      <option value="">sem modelo</option>
-                      {modelList.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
-                      {draft.model && !modelList.some((m) => m.id === draft.model) && (
-                        <option value={draft.model}>{draft.model}</option>
+                    <div className="mpick">
+                      <button
+                        type="button"
+                        ref={modelBtnRef}
+                        className={`mpick-btn${modelOpen ? ' open' : ''}`}
+                        aria-haspopup="listbox"
+                        aria-expanded={modelOpen}
+                        onClick={() => { setModelOpen((o) => !o); setModelQuery('') }}
+                      >
+                        <span className="mpick-val">
+                          <span className={`mpick-name${draft.model ? '' : ' mpick-name-empty'}`}>
+                            {draft.model
+                              ? selectedModel
+                                ? shortModelName(selectedModel)
+                                : draft.model
+                              : 'Sem modelo'}
+                          </span>
+                          <span className="mpick-sub">
+                            {draft.model
+                              ? selectedModel
+                                ? modelDescription(selectedModel)
+                                : modelLoading
+                                  ? 'carregando…'
+                                  : modelErr
+                                    ? 'não consegui carregar a lista'
+                                    : 'fora da lista'
+                              : 'usar o padrão da ferramenta'}
+                          </span>
+                        </span>
+                        <ChevronDown size={14} className="mpick-caret" />
+                      </button>
+                      {modelOpen && createPortal(
+                        <div
+                          ref={modelPanelRef}
+                          className={`mpick-panel${modelPanelPos?.up ? ' up' : ''}`}
+                          style={{
+                            left: modelPanelPos?.left ?? 0,
+                            top: modelPanelPos?.top ?? 0,
+                            width: modelPanelPos?.width ?? undefined,
+                            visibility: modelPanelPos ? 'visible' : 'hidden'
+                          }}
+                          role="listbox"
+                        >
+                          <div className="ap-search mpick-search">
+                            <Search size={14} />
+                            <input
+                              autoFocus
+                              placeholder="Pesquisar modelos"
+                              value={modelQuery}
+                              onChange={(e) => setModelQuery(e.target.value)}
+                              onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault() }}
+                            />
+                          </div>
+                          {modelLoading ? (
+                            <div className="ap-models-list mpick-list">
+                              {Array.from({ length: 5 }).map((_, i) => (
+                                <div key={i} className="ap-skeleton" />
+                              ))}
+                            </div>
+                          ) : modelErr ? (
+                            <div className="ap-loading mpick-msg">
+                              Não consegui carregar os modelos: {modelErr}
+                              <button
+                                type="button"
+                                className="ghost"
+                                onClick={() => { setModelErr(''); setModelAttempt((n) => n + 1) }}
+                              >
+                                Tentar de novo
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="ap-models-list mpick-list">
+                              {currentUnknown && draft.model && (
+                                <>
+                                  <div className="ap-group">
+                                    <span className="ap-group-title">Modelo atual</span>
+                                    <span className="ap-group-line" />
+                                  </div>
+                                  <ModelRow
+                                    model={{ id: draft.model, name: draft.model, group: '', groupLabel: '', free: false, selected: false }}
+                                    description="fora da lista"
+                                    active
+                                    showFree={false}
+                                    onClick={() => pickModel(draft.model)}
+                                  />
+                                </>
+                              )}
+                              {modelLayout.recommended.length > 0 && (
+                                <>
+                                  <div className="ap-group ap-group-rec">
+                                    <span className="ap-group-title">Recomendados</span>
+                                    <span className="ap-group-line" />
+                                  </div>
+                                  {modelLayout.recommended.map(({ model: m, reason }) => (
+                                    <ModelRow
+                                      key={`rec-${m.id}`}
+                                      model={m}
+                                      description={reason}
+                                      active={draft.model === m.id}
+                                      showFree={false}
+                                      className="ap-rec"
+                                      onClick={() => pickModel(m.id)}
+                                    />
+                                  ))}
+                                </>
+                              )}
+                              {!modelQuery.trim() && (
+                                <button
+                                  type="button"
+                                  className={`ap-model mpick-none${!draft.model ? ' on' : ''}`}
+                                  onClick={() => pickModel('')}
+                                >
+                                  <span className="radio" />
+                                  <span className="ap-model-body">
+                                    <span className="ap-model-name">Sem modelo</span>
+                                    <span className="ap-model-desc">usar o padrão da ferramenta</span>
+                                  </span>
+                                </button>
+                              )}
+                              {modelLayout.groups.map((g) => (
+                                <Fragment key={`g-${g.key}`}>
+                                  <div className="ap-group">
+                                    <span className="ap-group-title">
+                                      {g.label}
+                                      {g.allFree ? ' · grátis' : ''}
+                                    </span>
+                                    <span className="ap-group-count">
+                                      {g.models.length} {g.models.length === 1 ? 'modelo' : 'modelos'}
+                                    </span>
+                                    <span className="ap-group-line" />
+                                  </div>
+                                  {g.models.map((m) => (
+                                    <ModelRow
+                                      key={m.id}
+                                      model={m}
+                                      active={draft.model === m.id}
+                                      showFree={!g.allFree}
+                                      onClick={() => pickModel(m.id)}
+                                    />
+                                  ))}
+                                </Fragment>
+                              ))}
+                              {modelLayout.nav.length === 0 && <div className="ap-loading">Nenhum modelo encontrado</div>}
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            className="mpick-other"
+                            onClick={() => { setModelOther(true); setModelOpen(false); setModelQuery('') }}
+                          >
+                            <Pencil size={14} /> Outro (digitar o nome)
+                          </button>
+                        </div>,
+                        document.body
                       )}
-                      <option value="__other__">outro…</option>
-                    </select>
+                    </div>
                   ) : (
-                    <input value={draft.model} placeholder={tool?.example} onChange={(e) => patch({ model: e.target.value })} />
+                    <div className="mpick-free">
+                      <input
+                        value={draft.model}
+                        placeholder={tool?.example}
+                        onChange={(e) => patch({ model: e.target.value })}
+                      />
+                      {modelFromList && (
+                        <button
+                          type="button"
+                          className="link mpick-back"
+                          onClick={() => { setModelOther(false); setModelOpen(true) }}
+                        >
+                          Escolher da lista
+                        </button>
+                      )}
+                    </div>
                   )}
                   {tool?.help && <small className="hint">{tool.help}</small>}
-                </label>
+                </div>
               )}
               {draft.tool === 'claude' && !draft.builtin && (
                 <label className="check">
@@ -441,14 +727,6 @@ export default function AgentsMenu({ onNewCard }: Props) {
                   Regras do Colmeia (economiza créditos)
                 </label>
               )}
-              {draft.builtin && (
-                <label>Opções extras
-                  <input value={draft.args} placeholder="--flag valor" onChange={(e) => patch({ args: e.target.value })} />
-                </label>
-              )}
-              <label>Comando
-                <input value={draft.command} readOnly={draft.manager || draft.builtin} placeholder="comando a executar" onChange={(e) => patch({ command: e.target.value, manual: true })} />
-              </label>
               {(!draft.manager || draft.builtin) && <div className="agent-colors">
                 {COLORS.map((c) => (
                   <button key={c} type="button" className={`swatch${draft.color === c ? ' on' : ''}`} style={{ background: c }} aria-label={`Cor ${c}`} onClick={() => patch({ color: c })} />
@@ -459,6 +737,19 @@ export default function AgentsMenu({ onNewCard }: Props) {
                 <input type="checkbox" checked={draft.keepShell} onChange={(e) => patch({ keepShell: e.target.checked })} />
                 manter o terminal aberto ao sair
               </label>}
+              <details className="agent-advanced" key={draft.id ?? 'new'}>
+                <summary><ChevronDown size={14} className="agent-adv-caret" /> Avançado</summary>
+                <div className="agent-adv-body">
+                  {draft.builtin && (
+                    <label>Opções extras
+                      <input value={draft.args} placeholder="--flag valor" onChange={(e) => patch({ args: e.target.value })} />
+                    </label>
+                  )}
+                  <label>Comando
+                    <input value={draft.command} readOnly={draft.manager || draft.builtin} placeholder="comando a executar" onChange={(e) => patch({ command: e.target.value, manual: true })} />
+                  </label>
+                </div>
+              </details>
               {error && <div className="agent-error">{error}</div>}
               <div className="agent-form-actions">
                 {draft.builtin && <button type="button" className="ghost" onClick={() => void resetBuiltin()}>Restaurar padrão</button>}
@@ -469,7 +760,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
           ) : (
             <>
               <div className="agents-head">Agentes</div>
-              <button className="agents-new" onClick={() => { setError(''); setPicker(true) }}>
+              <button className="agents-new" onClick={() => { setCtxMenu(null); setError(''); setPicker(true) }}>
                 <Plus size={15} /> Novo agente
               </button>
               <div className="agent-list">
@@ -480,6 +771,31 @@ export default function AgentsMenu({ onNewCard }: Props) {
             </>
           )}
         </div>
+      )}
+      {ctxMenu && ctxPreset && createPortal(
+        <div
+          className="agent-ctx"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          role="menu"
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {(!ctxPreset.builtin || ctxPreset.configurable) && (
+            <button type="button" role="menuitem" onClick={() => { setCtxMenu(null); edit(ctxPreset) }}>
+              <Pencil size={14} /> Editar
+            </button>
+          )}
+          {!ctxPreset.builtin && (
+            <button
+              type="button"
+              role="menuitem"
+              className="danger"
+              onClick={() => { setCtxMenu(null); setConfirmId(ctxPreset.id) }}
+            >
+              <Trash2 size={14} /> Excluir
+            </button>
+          )}
+        </div>,
+        document.body
       )}
     </div>
   )
