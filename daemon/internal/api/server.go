@@ -72,6 +72,12 @@ type Server struct {
 	flushT  *time.Timer
 	cancel  func()
 	done    chan struct{}
+
+	ptyListMu    sync.Mutex // cache de classificação das telas (pty.list); por servidor, sem vazar *Server
+	ptyListCache map[string]ptyListScreen
+
+	ptyOrdMu sync.Mutex
+	ptyOrd   map[string]chan struct{} // por card: canal fechado quando o pty.send/pty.write pendente termina (ordem por card)
 }
 
 type pendingReq struct {
@@ -215,7 +221,10 @@ func (s *Server) serve(nc net.Conn) {
 }
 
 // Comandos que podem bloquear muito: rodam fora da fila da conexão (H1).
-// Mantém ordem estrita só em pty.write/resize/send, ws.*, links.set, presets.*.
+// Ficam na fila da conexão, em ordem estrita: pty.write/resize, ws.*, links.set, presets.* e
+// notes.* (N4). pty.send roda fora da fila (pode esperar até 10 s num card recém-criado), mas a
+// ordem POR CARD é garantida no dispatch (ptySendBegin/ptyWriteChain): um pty.write/pty.send para
+// o mesmo card espera o envio anterior; os outros cards não esperam.
 func isSlow(cmd string) bool {
 	switch cmd {
 	case "wait", "card.wake", "screenshot", "pty.kill", "pty.killAll", "pty.detachAll", "app.flush", "usage.get", "usage.setSettings":
@@ -226,10 +235,106 @@ func isSlow(cmd string) bool {
 		return true
 	case "providers.key.set": // validação da chave por HTTP: até ~10 s
 		return true
-	case "pty.ensure", "pty.restart", "pty.send", "spawn": // buildSpawn/exec de opencode/sessão podem levar segundos
+	case "pty.ensure", "pty.restart", "pty.send", "spawn": // buildSpawn/exec de opencode/sessão e espera de card pronto podem levar segundos
 		return true
 	}
 	return false // notes.* fica em ordem (N4)
+}
+
+// ptyOrderTimeout: espera máxima de um pty.write/pty.send pelo envio anterior do mesmo card.
+const ptyOrderTimeout = 15 * time.Second
+
+// ptySendIDs: ids do pty.send (mesma leitura de ui.go).
+func ptySendIDs(a Args) []string {
+	ids := []string{}
+	if arr, ok := a["ids"].([]any); ok {
+		for _, v := range arr {
+			if x, ok := v.(string); ok {
+				ids = append(ids, x)
+			}
+		}
+	}
+	return ids
+}
+
+// ptySendBegin: chamado na fila da conexão ao receber pty.send, ANTES de soltar a goroutine.
+// Registra um marcador (canal) por card; devolve os marcadores anteriores do mesmo card (para
+// esperar antes de enviar) e a função que fecha o marcador ao fim do envio.
+func (s *Server) ptySendBegin(ids []string) (wait []chan struct{}, done func()) {
+	ch := make(chan struct{})
+	s.ptyOrdMu.Lock()
+	if s.ptyOrd == nil {
+		s.ptyOrd = map[string]chan struct{}{}
+	}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if prev := s.ptyOrd[id]; prev != nil {
+			wait = append(wait, prev)
+		}
+		s.ptyOrd[id] = ch
+	}
+	s.ptyOrdMu.Unlock()
+	var once sync.Once
+	done = func() {
+		once.Do(func() {
+			close(ch)
+			s.ptyOrdMu.Lock()
+			for _, id := range ids {
+				if s.ptyOrd[id] == ch {
+					delete(s.ptyOrd, id)
+				}
+			}
+			s.ptyOrdMu.Unlock()
+		})
+	}
+	return wait, done
+}
+
+// ptyWriteChain: pty.write para um card que tem envio pendente entra na corrente do card
+// (espera o anterior; um write seguinte espera este). Sem envio pendente, ok=false e o write
+// segue na fila da conexão como sempre (sem alocar nada por tecla).
+func (s *Server) ptyWriteChain(id string) (wait []chan struct{}, done func(), ok bool) {
+	s.ptyOrdMu.Lock()
+	prev := s.ptyOrd[id]
+	if prev == nil {
+		s.ptyOrdMu.Unlock()
+		return nil, nil, false
+	}
+	ch := make(chan struct{})
+	s.ptyOrd[id] = ch
+	s.ptyOrdMu.Unlock()
+	var once sync.Once
+	done = func() {
+		once.Do(func() {
+			close(ch)
+			s.ptyOrdMu.Lock()
+			if s.ptyOrd[id] == ch {
+				delete(s.ptyOrd, id)
+			}
+			s.ptyOrdMu.Unlock()
+		})
+	}
+	return []chan struct{}{prev}, done, true
+}
+
+// ptyOrderWait: espera os canais anteriores fecharem, com limite total de 15 s.
+func ptyOrderWait(wait []chan struct{}) {
+	if len(wait) == 0 {
+		return
+	}
+	t := time.NewTimer(ptyOrderTimeout)
+	defer t.Stop()
+	for _, ch := range wait {
+		select {
+		case <-ch:
+		case <-t.C:
+			return
+		}
+	}
 }
 
 func (s *Server) dispatch(c *conn, l []byte) {
@@ -273,6 +378,30 @@ func (s *Server) dispatch(c *conn, l []byte) {
 			return
 		}
 		c.send(line(Args{"id": req.ID, "ok": true, "result": res}))
+	}
+	// ordem POR CARD: pty.send roda fora da fila (pode esperar card pronto até 10 s), mas o
+	// marcador é registrado já na fila da conexão; um pty.write (ou outro pty.send) para o mesmo
+	// card espera o envio anterior terminar, sem prender a conexão nem os outros cards.
+	if req.Cmd == "pty.send" {
+		wait, done := s.ptySendBegin(ptySendIDs(req.Args))
+		go func() {
+			defer done()
+			ptyOrderWait(wait)
+			run()
+		}()
+		return
+	}
+	if req.Cmd == "pty.write" {
+		if id, _ := req.Args["id"].(string); id != "" {
+			if wait, done, ok := s.ptyWriteChain(id); ok {
+				go func() {
+					defer done()
+					ptyOrderWait(wait)
+					run()
+				}()
+				return
+			}
+		}
 	}
 	// requisições de uma conexão executam em ordem (teclas, ws.save/ws.load)
 	if isSlow(req.Cmd) {

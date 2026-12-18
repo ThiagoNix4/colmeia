@@ -36,6 +36,8 @@ export const startCanvasRename = (id: string) => handlers.get(id)?.rename?.()
 export async function restartCard(id: string, opts?: RestartOpts) {
   const node = useStore.getState().nodes.find((x) => x.id === id)
   const data = node?.type === 'terminal' ? node.data : undefined
+  // Reiniciar abre um processo novo: o modo rápido do Claude é só da sessão e não sobrevive.
+  if (data?.fast) useStore.getState().patchCard(id, { fast: false })
   const merged: RestartOpts = {
     ...(data?.model ? { model: data.model } : {}),
     ...(data?.effort ? { effort: data.effort } : {}),
@@ -56,6 +58,7 @@ export async function restartCard(id: string, opts?: RestartOpts) {
 
 export async function wakeCard(id: string) {
   const st = useStore.getState()
+  st.patchCard(id, { fast: false }) // acordar remonta o comando: modo rápido não sobrevive
   st.setWaking(id, true)
   try {
     const res = await window.canvas.pty.wake(id)
@@ -80,10 +83,10 @@ export async function hibernateCard(id: string) {
   return res
 }
 
-/** Duplica um cartão de agente no próximo espaço livre, com preset/modelo/esforço/velocidade opcionais. */
+/** Duplica um cartão de agente no próximo espaço livre, com preset/modelo/esforço opcionais. */
 export async function duplicateCard(
   sourceId: string,
-  override?: { preset?: string; model?: string; effort?: string; fast?: boolean }
+  override?: { preset?: string; model?: string; effort?: string }
 ): Promise<string> {
   const st = useStore.getState()
   const n = st.nodes.find((x) => x.id === sourceId)
@@ -105,7 +108,6 @@ export async function duplicateCard(
   for (let i = 0; overlaps(pos) && i < 20; i++) pos = { x: n.position.x + w + 24, y: pos.y + h + 24 }
   const model = override?.model !== undefined ? override.model : n.data.model
   const effort = override?.effort !== undefined ? override.effort : n.data.effort
-  const fast = override?.fast !== undefined ? override.fast : n.data.fast
   useStore.getState().addCard(
     {
       id: newId,
@@ -114,7 +116,6 @@ export async function duplicateCard(
       cwd: n.data.cwd,
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
-      ...(fast ? { fast: true } : {}),
       ...(n.data.noHibernate ? { noHibernate: true } : {})
     },
     pos,

@@ -44,8 +44,8 @@ export class DaemonClient {
     this.closeHandlers.add(cb)
   }
 
-  /** Pede ao daemon para encerrar e espera o processo sair (até timeoutMs). No Windows o daemon
-   *  filho morre junto com o app (job object do Node), então sair antes cortaria o shutdown limpo. */
+  /** Pede ao daemon para encerrar e espera o processo sair (até timeoutMs). O daemon é destacado
+   *  (não morre junto com o app), então o encerramento limpo depende deste pedido. */
   async quitAndWait(timeoutMs = 4000) {
     let pid = 0
     try {
@@ -192,14 +192,9 @@ export class DaemonClient {
   private spawnDaemon() {
     fs.mkdirSync(configDir(), { recursive: true })
     const log = fs.openSync(path.join(configDir(), 'colmeiad.log'), 'a')
-    // keepDaemon=false: destacado=false → o Task Manager agrupa daemon+terminais sob o Colmeia.
-    let keepDaemon = false
-    try {
-      keepDaemon = (JSON.parse(fs.readFileSync(path.join(configDir(), 'config.json'), 'utf8')) as { keepDaemon?: boolean }).keepDaemon === true
-    } catch {
-      /* padrão false */
-    }
-    const child = spawn(this.binPath, this.spawnArgs, { detached: keepDaemon, windowsHide: true, cwd: configDir(), env: { ...process.env, COLMEIA_APP_VERSION: this.appVersion }, stdio: ['ignore', log, log] })
+    // Sempre destacado: no Windows o daemon não morre junto com o app (ex.: "Manter rodando e fechar").
+    // Quem encerra é o próprio daemon: daemon.quit (Fechar e encerrar) ou fim do keep/última UI.
+    const child = spawn(this.binPath, this.spawnArgs, { detached: true, windowsHide: true, cwd: configDir(), env: { ...process.env, COLMEIA_APP_VERSION: this.appVersion }, stdio: ['ignore', log, log] })
     child.on('error', () => {})
     child.unref()
     fs.closeSync(log)

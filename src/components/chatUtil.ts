@@ -18,6 +18,11 @@ export function cardKind(preset: Preset | undefined, presetId: string): CardKind
   return 'other'
 }
 
+/** Tipos de agente que mostram a conversa completa no Modo Chat (via transcript). */
+export function hasFullChat(kind: CardKind): boolean {
+  return kind === 'claude' || kind === 'opencode'
+}
+
 // Modelos do Claude Code (mesmos ids do Provider Hub: claudeModels no daemon).
 export const CLAUDE_MODELS: { id: string; name: string }[] = [
   { id: 'opus', name: 'Claude Opus' },

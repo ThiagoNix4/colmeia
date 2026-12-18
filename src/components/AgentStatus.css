@@ -1,7 +1,7 @@
 /* Estado "esperando você" no card e contador na toolbar (usa as variáveis do app). */
 .card .status.waiting {
   color: var(--warn);
-  font-weight: 600;
+  font-weight: var(--fw-semi);
 }
 .card .status.waiting .status-dot {
   background: var(--warn);
@@ -11,30 +11,42 @@
 .tb-wait-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 9px;
-  border-radius: var(--radius);
+  gap: var(--sp-2);
+  height: 32px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--r-md);
   border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--border));
   background: color-mix(in srgb, var(--warn) 14%, transparent);
   color: var(--warn);
-  font-weight: 600;
-  font-size: 12px;
+  font-weight: var(--fw-semi);
+  font-size: var(--fs-12);
+  transition: background-color var(--t-fast), border-color var(--t-fast), color var(--t-fast);
 }
-.tb-wait-btn:hover {
+.tb-wait-btn:not(:disabled):hover {
   background: color-mix(in srgb, var(--warn) 22%, transparent);
   border-color: var(--warn);
   color: var(--text);
+}
+.tb-wait-btn:focus-visible,
+.agents-link-mgr:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+.tb-wait-btn:disabled,
+.agents-link-mgr:disabled {
+  opacity: .5;
+  cursor: not-allowed;
 }
 
 .ws-live-badge {
   display: inline-flex;
   align-items: center;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: 9px;
-  font-size: 10.5px;
-  font-weight: 700;
+  min-height: 20px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-11);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-tight);
   color: var(--gold);
   background: color-mix(in srgb, var(--gold) 16%, transparent);
   border: 1px solid color-mix(in srgb, var(--gold) 40%, transparent);
@@ -43,16 +55,32 @@
 .agents-link-mgr {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 7px 10px;
-  margin: 0 4px 4px;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  margin: 0 var(--sp-1) var(--sp-1);
   border: 1px solid color-mix(in srgb, var(--gold) 35%, var(--border));
-  border-radius: var(--radius);
+  border-radius: var(--r-md);
   background: color-mix(in srgb, var(--gold) 7%, transparent);
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--text);
   cursor: pointer;
+  transition: background-color var(--t-fast), border-color var(--t-fast), color var(--t-fast);
+}
+.agents-link-mgr:not(:disabled):hover {
+  background: color-mix(in srgb, var(--gold) 12%, transparent);
+  border-color: color-mix(in srgb, var(--gold) 55%, var(--border));
 }
 .agents-link-mgr input {
   accent-color: var(--gold);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card .status.waiting .status-dot {
+    animation: none;
+  }
+
+  .tb-wait-btn,
+  .agents-link-mgr {
+    transition: none;
+  }
 }

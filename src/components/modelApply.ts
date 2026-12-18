@@ -36,7 +36,7 @@ export async function applyClaudeEffort(cardId: string, effort: string): Promise
   }
 }
 
-/** Modo rápido do Claude: /fast on|off (otimista; guarda no cartão). */
+/** Modo rápido do Claude: /fast on|off (otimista; só vale para a sessão atual do terminal). */
 export async function applyClaudeFast(cardId: string, on: boolean): Promise<void> {
   const node = useStore.getState().nodes.find((x) => x.id === cardId)
   if (!node || node.type !== 'terminal') throw new Error('agente não encontrado')
@@ -72,7 +72,7 @@ export async function duplicateWithModel(
   sourceId: string,
   provider: string,
   model: string,
-  extra?: { effort?: string; fast?: boolean }
+  extra?: { effort?: string }
 ): Promise<string> {
   model = model.trim()
   if (!/^[A-Za-z0-9._:/@#\[\]-]+$/.test(model)) throw new Error('modelo inválido')
@@ -80,7 +80,7 @@ export async function duplicateWithModel(
     // O Hub não gerencia presets do Gemini: reaproveita um preset existente ou cria um agente comum.
     const st = useStore.getState()
     const existing = st.presets.find((p) => p.tool === 'gemini')
-    if (existing) return duplicateCard(sourceId, { preset: existing.id, model, effort: extra?.effort, fast: extra?.fast })
+    if (existing) return duplicateCard(sourceId, { preset: existing.id, model, effort: extra?.effort })
     const cfg = st.presets.filter((p) => p.builtin && p.configurable)
     const mine = st.presets.filter((p) => !p.builtin)
     const slug = model.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'modelo'
@@ -101,8 +101,8 @@ export async function duplicateWithModel(
     }
     const saved = await window.canvas.presets.save([...cfg, ...mine, item])
     useStore.getState().set({ presets: saved })
-    return duplicateCard(sourceId, { preset: id, model, effort: extra?.effort, fast: extra?.fast })
+    return duplicateCard(sourceId, { preset: id, model, effort: extra?.effort })
   }
   const r = await window.canvas.providers.addPreset(provider, model)
-  return duplicateCard(sourceId, { preset: r.preset, model, effort: extra?.effort, fast: extra?.fast })
+  return duplicateCard(sourceId, { preset: r.preset, model, effort: extra?.effort })
 }

@@ -25,10 +25,20 @@ const userText = (e: TranscriptEntry) => {
   return b && b.kind === 'text' ? b.text.trim() : ''
 }
 
-/** Junta as linhas da mesma mensagem do assistente (o Claude grava um bloco por linha). */
-function join(prev: ChatEntry[], add: ChatEntry[]): ChatEntry[] {
+/**
+ * Junta as linhas da mesma mensagem do assistente (o Claude grava um bloco por linha).
+ * No opencode a última mensagem é reenviada inteira com o mesmo id enquanto o agente trabalha:
+ * substitui a entrada existente em vez de duplicar.
+ */
+function join(prev: ChatEntry[], add: ChatEntry[], replaceById = false): ChatEntry[] {
   const out = prev.slice()
   for (const e of add) {
+    if (replaceById) {
+      const i = out.findIndex((x) => x.id === e.id)
+      if (i >= 0) out[i] = e
+      else out.push(e)
+      continue
+    }
     const last = out[out.length - 1]
     if (e.role === 'assistant' && e.msgId && last && last.role === 'assistant' && last.msgId === e.msgId) {
       out[out.length - 1] = { ...last, blocks: [...last.blocks, ...e.blocks] }
@@ -52,7 +62,7 @@ function readError(e: unknown): { gone: boolean; text: string } {
   return { gone: false, text: 'Não consegui ler a conversa agora.' }
 }
 
-/** Lê a conversa de um card Claude (incremental por offset) enquanto `active`. */
+/** Lê a conversa de um card com chat completo (Claude ou opencode), incremental por offset, enquanto `active`. */
 export function useTranscript(id: string | null, active: boolean) {
   const [real, setReal] = useState<ChatEntry[]>([])
   const [pending, setPending] = useState<Pend[]>(() => (id ? (useStore.getState().chatPending[id] ?? []).map(toPend) : []))
@@ -68,7 +78,7 @@ export function useTranscript(id: string | null, active: boolean) {
   const realRef = useRef<ChatEntry[]>([])
   const idRef = useRef(id)
   idRef.current = id
-  const state = useRef({ offset: 0, session: '' })
+  const state = useRef({ offset: 0, session: '', source: '' })
   const older = useRef({ offset: 0, loaded: false })
   const kickRef = useRef<(force?: boolean) => void>(() => {})
 
@@ -88,7 +98,7 @@ export function useTranscript(id: string | null, active: boolean) {
     setGone(false)
     setHasOlder(false)
     setLoadingOlder(false)
-    state.current = { offset: 0, session: '' }
+    state.current = { offset: 0, session: '', source: '' }
     older.current = { offset: 0, loaded: false }
     if (!id || !active) return
     let dead = false
@@ -142,7 +152,7 @@ export function useTranscript(id: string | null, active: boolean) {
         const s = state.current
         const r = await window.canvas.transcript.get(id, s.offset, s.session)
         if (dead) return
-        const sig = `${r.found ? 1 : 0}|${r.session}|${r.offset}|${r.working ? 1 : 0}|${r.waiting ? 1 : 0}|${r.waitingTool ?? ''}|${r.question ?? ''}|${(r.options ?? []).join('\u0001')}|${r.model ?? ''}|${r.reset ? 1 : 0}|${r.truncated ? 1 : 0}|${r.olderOffset ?? 0}`
+        const sig = `${r.found ? 1 : 0}|${r.source ?? ''}|${r.session}|${r.offset}|${r.working ? 1 : 0}|${r.waiting ? 1 : 0}|${r.waitingTool ?? ''}|${r.question ?? ''}|${(r.options ?? []).join('\u0001')}|${r.model ?? ''}|${r.reset ? 1 : 0}|${r.truncated ? 1 : 0}|${r.olderOffset ?? 0}`
         changed = sig !== lastSig || r.entries.length > 0 || pendRef.current.length > 0
         lastSig = sig
         const st = useStore.getState()
@@ -154,7 +164,10 @@ export function useTranscript(id: string | null, active: boolean) {
         st.setChatWaiting(id, r.waiting ? { tool: r.waitingTool ?? '', question: r.question, options: r.options ?? [], multi: r.waitingMulti } : null)
         if (r.found) {
           const prevSession = s.session
-          state.current = { offset: r.offset, session: r.session }
+          const source = r.source || 'claude'
+          // opencode reenvia a última mensagem inteira com o mesmo id enquanto trabalha: substitui, não duplica
+          const replaceById = source === 'opencode'
+          state.current = { offset: r.offset, session: r.session, source }
           if (r.reset) {
             const fresh = !!prevSession && prevSession !== r.session
             // /clear: a conversa anterior fica em cima, separada por "Conversa nova"
@@ -163,15 +176,15 @@ export function useTranscript(id: string | null, active: boolean) {
             setHasOlder(base > 0)
             setRealNow((p) =>
               fresh && p.length
-                ? [...p, { id: `div-${r.session}`, role: 'user' as const, blocks: [], divider: true }, ...join([], r.entries)]
-                : capKeep(join([], r.entries))
+                ? [...p, { id: `div-${r.session}`, role: 'user' as const, blocks: [], divider: true }, ...join([], r.entries, replaceById)]
+                : capKeep(join([], r.entries, replaceById))
             )
           } else {
             if (!prevSession) {
               older.current = { offset: r.truncated ? r.olderOffset ?? 0 : 0, loaded: false }
               setHasOlder(older.current.offset > 0)
             }
-            if (r.entries.length) setRealNow((p) => (older.current.loaded ? join(p, r.entries) : capKeep(join(p, r.entries))))
+            if (r.entries.length) setRealNow((p) => (older.current.loaded ? join(p, r.entries, replaceById) : capKeep(join(p, r.entries, replaceById))))
           }
           // cada mensagem confirmada tira só UMA bolha pendente igual (dois "ok" seguidos não somem juntos)
           const now = Date.now()

@@ -411,10 +411,18 @@ func Closed(ws string) []ClosedNote {
 			}
 			return nil
 		}
-		if !strings.EqualFold(filepath.Ext(d.Name()), ".md") || indexed[pathKey(p)] {
+		if !strings.EqualFold(filepath.Ext(d.Name()), ".md") {
 			return nil
 		}
-		found = append(found, ClosedNote{Title: noteTitleFromFile(p), File: p})
+		// Só lista o que Reopen aceita: mesmo caminho resolvido por confine, arquivo comum existente.
+		f, cerr := confine(ws, p)
+		if cerr != nil || indexed[pathKey(p)] || indexed[pathKey(f)] {
+			return nil
+		}
+		if fi, serr := os.Stat(f); serr != nil || fi.IsDir() {
+			return nil
+		}
+		found = append(found, ClosedNote{Title: noteTitleFromFile(f), File: p})
 		return nil
 	})
 	sort.Slice(found, func(i, j int) bool {

@@ -22,16 +22,12 @@ import (
 var daReplyRe = regexp.MustCompile(`\x1b\[[?>][0-9;]*c`)
 
 // ptyListScreen: última classificação da tela por card; evita ReadScreen em todo poll sem saída nova.
+// O cache fica no próprio Server (ptyListCache), então é liberado junto com ele.
 type ptyListScreen struct {
 	created    time.Time
 	lastActive time.Time
 	kind       string
 }
-
-var (
-	ptyListMu    sync.Mutex
-	ptyListCache = map[*Server]map[string]ptyListScreen{}
-)
 
 // handle: ui.* só para conexões anexadas; o resto passa por caller + comandos do CLI.
 func (s *Server) handle(c *conn, cmd string, a Args) (any, error) {
@@ -337,12 +333,12 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 	case "pty.list":
 		infos := s.visibleInfos(false)
 		out := make([]cardInfo, 0, len(infos))
-		ptyListMu.Lock()
-		defer ptyListMu.Unlock()
-		cache := ptyListCache[s]
+		s.ptyListMu.Lock()
+		defer s.ptyListMu.Unlock()
+		cache := s.ptyListCache
 		if cache == nil {
 			cache = map[string]ptyListScreen{}
-			ptyListCache[s] = cache
+			s.ptyListCache = cache
 		}
 		seen := make(map[string]bool, len(infos))
 		for _, i := range infos {

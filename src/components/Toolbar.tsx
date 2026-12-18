@@ -3,8 +3,6 @@ import { agentRunning, agentStatusOf, useStore } from '../store'
 import Logo from './Logo'
 import AgentsMenu from './AgentsMenu'
 import ProvidersPanel from './ProvidersPanel'
-import UsageMeter from './UsageMeter'
-import MemMeter from './MemMeter'
 import NotesMenu from './NotesMenu'
 import { Bell, Check, ChevronDown, Folder, Keyboard, LayoutGrid, Moon, Pencil, Plus, Settings2, SquareTerminal, StickyNote, Trash2, Type } from './icons'
 import { askConfirm } from '../confirm'
@@ -457,8 +455,6 @@ function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCreateWorkspace, o
       <span className="spacer" />
 
       <WaitingIndicator />
-      <MemMeter />
-      <UsageMeter />
 
       <button className="folder-pill" onClick={pickDir} title={cwd || 'Pasta do projeto (vale para cartões novos e reiniciados)'}>
         <Folder size={16} />

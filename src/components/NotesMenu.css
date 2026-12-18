@@ -5,34 +5,35 @@
 .notes-menu-pop {
   left: 0;
   width: 320px;
+  max-width: calc(100vw - 16px);
   max-height: min(70vh, 440px);
   overflow-y: auto;
-  padding: 8px;
+  padding: var(--sp-2);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 .notes-menu-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--fs-12);
+  font-weight: var(--fw-semi);
   color: var(--muted);
-  padding: 0 2px;
+  padding: 0 var(--sp-1);
 }
 .notes-menu-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--sp-1);
 }
 .notes-menu-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 6px;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background: var(--panel-2);
 }
 .notes-menu-text {
@@ -42,35 +43,46 @@
   flex: 1;
 }
 .notes-menu-title {
-  font-size: 12.5px;
+  font-size: var(--fs-12);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .notes-menu-file {
-  font-size: 10.5px;
+  font-size: var(--fs-11);
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .notes-menu-empty {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
-  padding: 6px 2px;
+  padding: var(--sp-2) var(--sp-1);
 }
 .notes-menu-folder {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--sp-2);
   width: 100%;
   text-align: left;
   background: transparent;
   border-color: transparent;
-  padding: 6px 8px;
+  padding: var(--sp-2) var(--sp-3);
+  transition: background-color var(--t-fast), color var(--t-fast);
 }
-.notes-menu-folder:hover {
+.notes-menu-folder:not(:disabled):hover {
   background: var(--panel-3);
   border-color: transparent;
+}
+.notes-menu-folder:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notes-menu-folder {
+    transition: none;
+  }
 }

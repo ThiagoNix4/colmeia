@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useAgentStatus, useStore } from '../store'
 import { CLAUDE_MODELS, KIND_LABEL, cardKind, claudeModelId, modelName } from './chatUtil'
 import { loadProviderModels, type EffortLevel, type ModelOption } from './modelSwitch'
@@ -81,6 +82,16 @@ function prettyModelId(id: string): string {
 function cleanModelName(m: ModelOption): string {
   const n = (m.name || m.id).replace(/\s*[(-]?\s*free\s*\)?$/i, '').trim()
   return n || prettyModelId(m.id)
+}
+
+function providerLabel(m: ModelOption): string {
+  const provider = splitVariant(m.id).base.split('/')[0]
+  if (provider === 'opencode-go') return 'opencode go'
+  return provider.replace(/[-_]+/g, ' ')
+}
+
+function modelOrigin(m: ModelOption): string {
+  return m.free ? 'grátis' : providerLabel(m)
 }
 
 function otherMeta(provider: PickKind, m: ModelOption): { desc: string; intel: number; speed: number } {
@@ -171,7 +182,6 @@ export function ModelPicker({ cardId, activeModel, open: openProp, anchor, hideT
   const [retryP, setRetryP] = useState<PickKind | null>(null)
   const [availableKinds, setAvailableKinds] = useState<PickKind[] | null>(null)
   const [draftEffort, setDraftEffort] = useState<EffortLevel>('medium')
-  const [draftFast, setDraftFast] = useState(false)
   const [manualModel, setManualModel] = useState('')
   const [applying, setApplying] = useState(false)
 
@@ -279,7 +289,6 @@ export function ModelPicker({ cardId, activeModel, open: openProp, anchor, hideT
 
   useEffect(() => {
     setDraftEffort('medium')
-    setDraftFast(false)
     setQuery('')
   }, [viewKind])
 
@@ -318,18 +327,38 @@ export function ModelPicker({ cardId, activeModel, open: openProp, anchor, hideT
   }, [isOpen, close])
 
   const rawModels: ModelOption[] = useMemo(() => {
+    const uniqueById = (models: ModelOption[]) => {
+      const seen = new Set<string>()
+      return models.filter((m) => {
+        if (seen.has(m.id)) return false
+        seen.add(m.id)
+        return true
+      })
+    }
     if (viewKind === 'claude') {
-      const out: ModelOption[] = CLAUDE_MODELS.map((m) => ({ id: m.id, name: m.id === 'default' ? 'Padrão' : m.name }))
-      if (currentKind === 'claude' && activeClaude && !out.some((m) => m.id === activeClaude)) {
+      const out: ModelOption[] = CLAUDE_MODELS.filter((m) => m.id !== 'default').map((m) => ({ id: m.id, name: m.name }))
+      if (currentKind === 'claude' && activeClaude && activeClaude !== 'default' && !out.some((m) => m.id === activeClaude)) {
         out.unshift({ id: activeClaude, name: claudeName(activeClaude) })
       }
-      return out
+      return uniqueById(out)
     }
     const list = modelsBy[viewKind] ?? []
     const cur = currentKind === viewKind ? activeOther : ''
-    if (cur && !list.some((m) => m.id === cur)) return [{ id: cur, name: prettyModelId(cur) }, ...list]
-    return list
+    return uniqueById(cur && !list.some((m) => m.id === cur) ? [{ id: cur, name: prettyModelId(cur) }, ...list] : list)
   }, [viewKind, modelsBy, currentKind, activeClaude, activeOther])
+
+  const duplicateNames = useMemo(() => {
+    const names = new Map<string, number>()
+    const origins = new Map<string, number>()
+    for (const m of rawModels) {
+      const name = cleanModelName(m).toLocaleLowerCase()
+      const origin = modelOrigin(m)
+      const originKey = `${name}\0${origin}`
+      names.set(name, (names.get(name) ?? 0) + 1)
+      origins.set(originKey, (origins.get(originKey) ?? 0) + 1)
+    }
+    return { names, origins }
+  }, [rawModels])
 
   const showSearch = rawModels.length > 8
   const filtered = useMemo(() => {
@@ -348,34 +377,43 @@ export function ModelPicker({ cardId, activeModel, open: openProp, anchor, hideT
     [viewKind, activeClaude, activeOther]
   )
 
-  // posiciona o popover (fixo) perto do gatilho ou do ponto âncora
+  // posiciona o popover (fixo, em portal no body) perto do gatilho ou do ponto âncora
   useLayoutEffect(() => {
     if (!isOpen) return
+    const margin = 8
     const place = () => {
       const pop = popRef.current
       if (!pop) return
-      const W = pop.offsetWidth || 520
+      const W = pop.offsetWidth || Math.min(520, window.innerWidth - margin * 2)
       const H = pop.offsetHeight || 420
       let left: number
       let top: number
       const tr = triggerRef.current?.getBoundingClientRect()
       if (tr) {
+        // alinha a borda direita do popover com a borda direita do botão gatilho
         left = tr.right - W
         top = tr.bottom + 6
-        if (top + H > window.innerHeight - 8 && tr.top - H - 6 >= 8) top = tr.top - H - 6
+        if (top + H > window.innerHeight - margin && tr.top - H - 6 >= margin) top = tr.top - H - 6
       } else {
         left = anchor?.x ?? 120
         top = anchor?.y ?? 120
       }
-      const maxLeft = Math.max(8, window.innerWidth - W - 8)
-      left = Math.max(8, Math.min(left, maxLeft))
-      top = Math.max(8, Math.min(top, Math.max(8, window.innerHeight - H - 8)))
-      setPos({ left, top })
+      const maxLeft = Math.max(margin, window.innerWidth - W - margin)
+      left = Math.max(margin, Math.min(left, maxLeft))
+      top = Math.max(margin, Math.min(top, Math.max(margin, window.innerHeight - H - margin)))
+      setPos((cur) => (cur && cur.left === left && cur.top === top ? cur : { left, top }))
     }
     place()
+    const pop = popRef.current
+    let ro: ResizeObserver | null = null
+    if (pop && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(place)
+      ro.observe(pop)
+    }
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
     return () => {
+      ro?.disconnect()
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
@@ -483,11 +521,8 @@ export function ModelPicker({ cardId, activeModel, open: openProp, anchor, hideT
     if (!ok) return
     await withApplying(async () => {
       try {
-        const extra: { effort?: string; fast?: boolean } = {}
-        if (targetProvider === 'claude') {
-          extra.effort = draftEffort
-          if (draftFast) extra.fast = true
-        } else if (targetProvider === 'codex') {
+        const extra: { effort?: string } = {}
+        if (targetProvider === 'claude' || targetProvider === 'codex') {
           extra.effort = draftEffort
         }
         await duplicateWithModel(cardId, targetProvider, modelId, extra)
@@ -557,11 +592,7 @@ export function ModelPicker({ cardId, activeModel, open: openProp, anchor, hideT
   }
 
   const selectFast = async (on: boolean) => {
-    if (viewKind !== currentKind) {
-      setDraftFast(on)
-      return
-    }
-    if (viewKind !== 'claude' || on === activeFast) return
+    if (viewKind !== currentKind || viewKind !== 'claude' || on === activeFast) return
     await withApplying(async () => {
       try {
         await applyClaudeFast(cardId, on)
@@ -641,7 +672,8 @@ export function ModelPicker({ cardId, activeModel, open: openProp, anchor, hideT
 
   // rodapé: controles suportados pelo provedor em foco
   const showFooterEffort = viewKind === 'claude' || viewKind === 'codex' || (viewKind === 'opencode' && currentKind === 'opencode' && !!ocVariant)
-  const showFooterFast = viewKind === 'claude'
+  // Modo rápido é só da sessão atual: não há como já criar um cartão novo com ele ligado.
+  const showFooterFast = viewKind === 'claude' && currentKind === 'claude'
   const footerEfforts = viewKind === 'codex' ? CODEX_EFFORTS : EFFORT_IDS
   const effortValue: EffortLevel | '' =
     viewKind === currentKind
@@ -653,15 +685,16 @@ export function ModelPicker({ cardId, activeModel, open: openProp, anchor, hideT
             ? activeOcVariant
             : ''
       : draftEffort
-  const fastValue = viewKind === currentKind ? activeFast : draftFast
+  const fastValue = activeFast
 
   const providerIconId = (k: PickKind) => k
   const triggerIconModel = currentKind === 'opencode' ? activeOther : undefined
 
   const popover = isOpen ? (
-    <div
-      ref={popRef}
-      className="mp-pop"
+    createPortal(
+      <div
+        ref={popRef}
+        className="mp-pop"
       role="dialog"
       aria-modal="false"
       aria-label="Escolher modelo"
@@ -737,6 +770,19 @@ export function ModelPicker({ cardId, activeModel, open: openProp, anchor, hideT
                   {filtered.map((m, idx) => {
                     const selected = isCurrentModel(m)
                     const meta = modelMeta(viewKind, m)
+                    const nameKey = cleanModelName(m).toLocaleLowerCase()
+                    const origin = modelOrigin(m)
+                    const originKey = `${nameKey}\0${origin}`
+                    const distinguishById = (duplicateNames.origins.get(originKey) ?? 0) > 1
+                    const showOrigin = (duplicateNames.names.get(nameKey) ?? 0) > 1
+                    // nomes repetidos: mostra só a diferença curta (provedor e/ou grátis), cabe numa linha
+                    const desc = showOrigin
+                      ? distinguishById
+                        ? m.free
+                          ? `${providerLabel(m)} · grátis`
+                          : m.id.slice(m.id.lastIndexOf('/') + 1)
+                        : origin
+                      : meta.desc
                     return (
                       <button
                         key={m.id}
@@ -753,7 +799,7 @@ export function ModelPicker({ cardId, activeModel, open: openProp, anchor, hideT
                           <span className="mp-model-name">{viewKind === 'claude' ? claudeName(m.id) : cleanModelName(m)}</span>
                           {selected && <Check size={13} className="mp-model-check" />}
                         </span>
-                        <span className="mp-model-desc">{meta.desc}</span>
+                        <span className="mp-model-desc">{desc}</span>
                         <AttrBars intel={meta.intel} speed={meta.speed} />
                       </button>
                     )
@@ -827,7 +873,9 @@ export function ModelPicker({ cardId, activeModel, open: openProp, anchor, hideT
           )}
         </div>
       )}
-    </div>
+      </div>,
+      document.body
+    )
   ) : null
 
   return (

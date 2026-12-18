@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { agentStatusOf, useStore, type AgentStatus, type CardNode } from './store'
-import { cardKind, defaultChatCard, sortChatCards } from './components/chatUtil'
+import { cardKind, defaultChatCard, hasFullChat, sortChatCards } from './components/chatUtil'
 import { notificationsEnabled } from './notifySettings'
 
 const POLL_MS = 2500
@@ -13,7 +13,7 @@ const DONE_AFTER_MS = 5000
 const BATCH_MS = 800
 /** Espera um pouco antes de avisar saída: fechar o card pelo usuário não gera aviso. */
 const EXIT_NOTIFY_MS = 400
-/** Saída recente no terminal conta como "trabalhando" para provedores sem conversa (opencode, codex, gemini…). */
+/** Saída recente no terminal conta como "trabalhando" para provedores sem conversa (codex, gemini, shell…). */
 const WORK_MS = 4500
 
 type NotifyKind = 'done' | 'waiting' | 'error'
@@ -21,10 +21,12 @@ type NotifyKind = 'done' | 'waiting' | 'error'
 function terminalCards() {
   return useStore.getState().nodes.filter((n): n is CardNode => n.type === 'terminal')
 }
-const isClaude = (c: CardNode) => {
+const kindOf = (c: CardNode) => {
   const st = useStore.getState()
-  return cardKind(st.presets.find((p) => p.id === c.data.preset), c.data.preset) === 'claude'
+  return cardKind(st.presets.find((p) => p.id === c.data.preset), c.data.preset)
 }
+/** Tem conversa completa no Modo Chat (transcript): Claude e opencode. */
+const hasChat = (c: CardNode) => hasFullChat(kindOf(c))
 /** Agente aberto no chat agora (null no canvas). */
 function selectedChat(): string | null {
   const st = useStore.getState()
@@ -195,7 +197,7 @@ export function useChatMonitor(enabled: boolean) {
           if (prevKind !== nextKind) changed = true
           if (nextKind) st.setChatBlocked(c.id, { kind: nextKind as 'trust' | 'menu' | 'permission' })
           else st.setChatBlocked(c.id, null)
-          if (!isClaude(c)) {
+          if (!hasChat(c)) {
             const active = info.alive && !info.hibernated && !!info.lastActive && now - info.lastActive < WORK_MS
             if (!!st.chatWorking[c.id] !== active) changed = true
             st.setChatWorking(c.id, active)
@@ -217,7 +219,7 @@ export function useChatMonitor(enabled: boolean) {
         await Promise.all(
           terminalCards().map(async (c) => {
             const lv = live[c.id]
-            if (!isClaude(c)) {
+            if (!hasChat(c)) {
               metaSigs.delete(c.id)
               return
             }
@@ -242,11 +244,14 @@ export function useChatMonitor(enabled: boolean) {
               changed = true
             }
             st.setChatWorking(c.id, r.working)
-            st.setChatWaiting(c.id, r.waiting ? { tool: r.waitingTool ?? '', question: r.question, options: r.options ?? [], multi: r.waitingMulti } : null)
-            if (!r.found || r.size == null) return
+            // "esperando você" só vale para o Claude; opencode usa a conversa só para trabalhar/parado
+            st.setChatWaiting(c.id, kindOf(c) === 'claude' && r.waiting ? { tool: r.waitingTool ?? '', question: r.question, options: r.options ?? [], multi: r.waitingMulti } : null)
+            // no opencode o "tamanho" é a quantidade de mensagens já lidas (offset)
+            const size = r.size ?? (r.source === 'opencode' ? r.offset : undefined)
+            if (!r.found || size == null) return
             const base = baseline.get(c.id)
-            if (base == null || r.size < base) baseline.set(c.id, r.size)
-            else if (r.size > base) {
+            if (base == null || size < base) baseline.set(c.id, size)
+            else if (size > base) {
               const r2 = await window.canvas.transcript.get(c.id, base).catch(() => null)
               if (dead || !r2) return
               if (r2.entries.length) changed = true
@@ -324,8 +329,8 @@ export function useChatMonitor(enabled: boolean) {
         if (cur === 'waiting') {
           notify(n.id, 'waiting')
         } else if (p === 'working' && cur === 'alive') {
-          // só provedores com detecção de trabalho confiável (conversa do Claude); shell/opencode usam heurística de saída
-          if (!isClaude(n)) continue
+          // só provedores com detecção de trabalho confiável (conversa completa: Claude e opencode); os demais usam heurística de saída
+          if (!hasChat(n)) continue
           const id = n.id
           if (t) clearTimeout(t)
           doneTimers.set(

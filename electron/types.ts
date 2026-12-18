@@ -268,4 +268,6 @@ export interface TranscriptResult {
   options?: string[]
   /** Pergunta com várias partes (multiSelect ou mais de uma): só dá para responder no canvas. */
   waitingMulti?: boolean
+  /** Origem da conversa: "claude" ou "opencode" (ausente = "claude"). */
+  source?: string
 }

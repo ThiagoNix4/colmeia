@@ -228,7 +228,6 @@ html[data-platform='darwin'] .toolbar { padding-left: 80px; }
 }
 .chip > svg { color: var(--muted); }
 button.chip:not(:disabled):hover { background: var(--panel-3); border-color: transparent; }
-.mem-chip { cursor: default; }
 .chip-bar { display: block; width: 36px; height: 4px; border-radius: var(--r-pill); background: var(--border); overflow: hidden; flex: none; }
 .chip-bar i { display: block; height: 100%; background: var(--info); border-radius: var(--r-pill); transition: width .4s var(--ease); }
 .chip-bar.ok i { background: var(--ok); }
@@ -830,7 +829,7 @@ input[type='radio']:disabled, input[type='checkbox']:disabled { opacity: .45; cu
   .icon-btn { padding: 0; }
 }
 @media (max-width: 900px) {
-  .brand-name, .mem-chip { display: none; }
+  .brand-name { display: none; }
 }
 
 /* toque: ações que só aparecem no hover ficam visíveis */
@@ -1139,12 +1138,11 @@ input[type='radio']:disabled, input[type='checkbox']:disabled { opacity: .45; cu
 .chip-placeholder.usage-retry { pointer-events: auto; cursor: pointer; }
 .chip-placeholder.usage-retry:hover { background: var(--panel-3); }
 .chip-placeholder .chip-bar i { width: 0 !important; }
-.mem-chip .chip-val { min-width: 48px; text-align: right; }
 .usage-chip { min-width: 132px; }
 .usage-chip .chip-val { min-width: 44px; text-align: right; }
 @media (max-width: 1250px) {
   .usage-chip { min-width: 0; }
-  .mem-chip .chip-val, .usage-chip .chip-val { min-width: 0; }
+  .usage-chip .chip-val { min-width: 0; }
 }
 
 /* ---------- boot, erro de carga e ErrorBoundary ---------- */

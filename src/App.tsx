@@ -487,7 +487,6 @@ export default function App() {
             ...(c.noHibernate ? { noHibernate: true } : {}),
             ...(c.model ? { model: c.model } : {}),
             ...(c.effort ? { effort: c.effort } : {}),
-            ...(c.fast ? { fast: true } : {}),
             status: 'starting',
             exitCode: null
           }

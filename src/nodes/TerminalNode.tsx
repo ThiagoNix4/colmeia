@@ -664,6 +664,8 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     if (restartingRef.current) return
     restartingRef.current = true
     setRestarting(true)
+    // Reiniciar abre um processo novo: o modo rápido do Claude é só da sessão atual.
+    if (dataRef.current.fast) patchCard(id, { fast: false })
     try {
       const cur = dataRef.current
       const merged: RestartOpts = {

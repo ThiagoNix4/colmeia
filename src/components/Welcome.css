@@ -1,6 +1,6 @@
 .empty-actions {
   display: flex;
-  gap: 10px;
+  gap: var(--sp-3);
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
@@ -11,8 +11,9 @@
   color: var(--text);
   border: 1px solid var(--border-hi);
   box-shadow: none;
+  transition: background-color var(--t-fast), border-color var(--t-fast), color var(--t-fast);
 }
-.empty .empty-cta.secondary:hover {
+.empty .empty-cta.secondary:not(:disabled):hover {
   background: var(--panel-3);
   border-color: var(--border-hi);
 }
@@ -20,7 +21,13 @@
   background: color-mix(in srgb, var(--bg) 88%, transparent);
 }
 .empty .empty-welcome-sub {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
-  margin: 0 0 4px;
+  margin: 0 0 var(--sp-1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .empty .empty-cta.secondary {
+    transition: none;
+  }
 }

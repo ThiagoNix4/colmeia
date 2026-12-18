@@ -579,8 +579,19 @@ func (s *Server) transcriptCmd(from string, a Args) (any, error) {
 	if !ok {
 		return nil, errors.New("card encerrado")
 	}
+	tool := s.cardToolKind(id, info.Preset)
+	if tool == "opencode" {
+		return s.opencodeTranscriptCmd(id, a), nil
+	}
 	uuid := cardClaudeSession(id)
-	res := Args{"id": id, "session": uuid, "entries": []tEntry{}, "offset": int64(0), "found": false, "working": false, "waiting": false}
+	source := tool
+	if source == "" {
+		source = "claude"
+	}
+	res := Args{"id": id, "session": uuid, "entries": []tEntry{}, "offset": int64(0), "found": false, "working": false, "waiting": false, "source": source}
+	if source != "claude" {
+		return res, nil
+	}
 	path := claudeSessionFile(uuid, info.Cwd)
 	if path == "" {
 		return res, nil

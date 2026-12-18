@@ -55,11 +55,6 @@ func TestPtyListCachesScreenPerOutput(t *testing.T) {
 	}
 	m := &ptyListMgr{infos: infos, screen: trust}
 	s := &Server{cfg: Config{Term: m}}
-	t.Cleanup(func() {
-		ptyListMu.Lock()
-		delete(ptyListCache, s)
-		ptyListMu.Unlock()
-	})
 
 	list := func() []cardInfo {
 		t.Helper()

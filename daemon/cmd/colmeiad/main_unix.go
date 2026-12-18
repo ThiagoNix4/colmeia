@@ -59,7 +59,8 @@ func defaultSock() string {
 func notifyStop(chan<- os.Signal) {}
 
 // stopPid: valida lock livre e identidade do PID (pidfile velho pode apontar para um PID
-// reaproveitado por outro processo) antes de mandar SIGTERM; espera o daemon soltar o lock.
+// reaproveitado por outro processo) antes de mandar SIGTERM; espera o daemon soltar o lock
+// e devolve erro se ele continuar rodando depois do prazo.
 func stopPid(pid int, pidf string) error {
 	if f, err := acquireLock(pidf); err == nil { // lock livre = daemon não está rodando
 		f.Close()
@@ -80,7 +81,7 @@ func stopPid(pid int, pidf string) error {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return nil
+	return errors.New("o daemon não parou a tempo (ainda está rodando depois de 5 segundos)")
 }
 
 // isColmeiad: confere em /proc se o pid é mesmo um colmeiad (sem /proc, não dá para validar).

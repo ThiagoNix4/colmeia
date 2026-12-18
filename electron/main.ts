@@ -47,7 +47,7 @@ if (!app.requestSingleInstanceLock()) {
 let win: BrowserWindow | null = null
 // pede flush síncrono do histórico ao daemon antes de sair (atribuído em daemonMain)
 let daemonFlush: () => Promise<unknown> = async () => {}
-// pede ao daemon para encerrar antes de sair (keepDaemon=false; atribuído em daemonMain)
+// pede ao daemon para encerrar antes de sair (quando não é para manter; atribuído em daemonMain)
 let daemonQuit: () => Promise<unknown> = async () => {}
 // marca o daemon como "manter rodando" só nesta sessão (usado em "Manter rodando e fechar")
 let daemonKeep: () => Promise<unknown> = async () => {}
@@ -818,6 +818,12 @@ app.on('window-all-closed', () => {
   app.quit()
 })
 
+// Windows: quando este Electron é pai do serviço destacado que continua vivo, o processo trava ao sair
+// e nunca termina; o flush do workspace e do histórico já aconteceu antes do quit, então encerra na marra.
+app.on('quit', () => {
+  if (process.platform === 'win32' && keepOnClose()) process.kill(process.pid, 'SIGKILL')
+})
+
 // Flush do workspace no quit: pede ao renderer para salvar agora (sem debounce) e espera a resposta.
 // A trava de 600ms é obrigatória: se o renderer não responder, o app TEM de fechar mesmo assim.
 let flushed = false
@@ -825,7 +831,7 @@ let quitTimer: NodeJS.Timeout | null = null
 
 let flushing = false
 
-// Encerra o daemon (quando keepDaemon=false) e só então fecha o app.
+// Encerra o daemon (quando não é para manter) e só então fecha o app.
 const finishQuit = () => void daemonQuit().then(() => app.quit())
 
 app.on('before-quit', (e) => {

@@ -179,7 +179,7 @@ interface State {
   reverseEdge: (id: string) => void
   setEdgeMode: (id: string, mode: EdgeMode) => void
   addCard: (
-    card: { id: string; preset: string; title: string; cwd: string; model?: string; effort?: string; fast?: boolean; noHibernate?: boolean },
+    card: { id: string; preset: string; title: string; cwd: string; model?: string; effort?: string; noHibernate?: boolean },
     pos: { x: number; y: number },
     size?: { width?: number; height?: number }
   ) => void
@@ -251,7 +251,20 @@ export const useStore = create<State>((set, get) => ({
     if (!!get().chatWorking[id] !== w) set({ chatWorking: { ...get().chatWorking, [id]: w } })
   },
   conn: { state: 'online' },
-  setConn: (c) => set({ conn: c }),
+  setConn: (c) => {
+    // Reconexão/queda pode remontar os cards: modo rápido é só da sessão atual, então deixa de valer.
+    if (c.state !== 'online') {
+      const st = get()
+      if (st.nodes.some((n) => n.type === 'terminal' && n.data.fast)) {
+        set({
+          conn: c,
+          nodes: st.nodes.map((n) => (n.type === 'terminal' && n.data.fast ? { ...n, data: { ...n.data, fast: false } } : n))
+        })
+        return
+      }
+    }
+    set({ conn: c })
+  },
   keyStale: {},
   markKeyStale: (provider, reason) => {
     const st = get()
@@ -465,7 +478,6 @@ export const useStore = create<State>((set, get) => ({
         cwd: card.cwd,
         ...(card.model ? { model: card.model } : {}),
         ...(card.effort ? { effort: card.effort } : {}),
-        ...(card.fast ? { fast: true } : {}),
         ...(card.noHibernate ? { noHibernate: true } : {}),
         status: 'starting',
         exitCode: null
@@ -525,8 +537,17 @@ export const useStore = create<State>((set, get) => ({
     get().removeCard(id)
   },
   patchCard: (id, patch) => {
+    const cur = get().nodes.find((n) => n.id === id)
+    const prevStatus = cur?.type === 'terminal' ? cur.data.status : undefined
+    // Modo rápido do Claude é só da sessão atual: processo que sai, hiberna ou acorda volta desligado.
+    const resetFast =
+      patch.fast === undefined &&
+      (patch.status === 'exited' || patch.status === 'hibernated' || (prevStatus === 'hibernated' && patch.status === 'running'))
     const next: Partial<State> = {
-      nodes: get().nodes.map((n) => (n.id === id && n.type === 'terminal' ? { ...n, data: { ...n.data, ...patch } } : n))
+      nodes: get()
+        .nodes.map((n) =>
+          n.id === id && n.type === 'terminal' ? { ...n, data: { ...n.data, ...patch, ...(resetFast ? { fast: false } : {}) } } : n
+        )
     }
     if ((patch.status === 'exited' || patch.status === 'hibernated') && get().keyStale[id]) {
       const ks = { ...get().keyStale }
@@ -591,7 +612,6 @@ export function toWorkspace(s: State, viewport?: Workspace['viewport']): Workspa
         ...(n.data.noHibernate ? { noHibernate: true } : {}),
         ...(n.data.model ? { model: n.data.model } : {}),
         ...(n.data.effort ? { effort: n.data.effort } : {}),
-        ...(n.data.fast ? { fast: true } : {}),
         x: n.position.x,
         y: n.position.y,
         width: n.width ?? n.measured?.width ?? CARD_W,

@@ -14,7 +14,7 @@ import { HighlightText, countMatches } from './highlight'
 import ModelPicker from './ModelPicker'
 import { isInsideXterm, isMenuOrDialogOpen, shouldIgnoreShortcut } from '../keyGuards'
 import { renameCard, requestDelete, restartCard, stopCard } from '../cardActions'
-import { CLAUDE_MODELS, KIND_LABEL, cardKind, defaultChatCard, modelName, sortChatCards, toolLabel, type ChatCard } from './chatUtil'
+import { CLAUDE_MODELS, KIND_LABEL, cardKind, defaultChatCard, hasFullChat, modelName, sortChatCards, toolLabel, type ChatCard } from './chatUtil'
 import { toast } from '../toast'
 import { errorText } from '../errors'
 import { sendErrorText } from '../sendErrors'
@@ -184,8 +184,9 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
   const preset = presets.find((p) => p.id === current?.data.preset)
   const kind = current ? cardKind(preset, current.data.preset) : 'shell'
   const isClaude = kind === 'claude'
+  const fullChat = hasFullChat(kind)
   const providerId = preset?.tool && preset.tool !== 'custom' ? preset.tool : kind === 'other' ? current?.data.preset ?? '' : kind
-  const { entries, found, loaded, error, model, addPending, markFailed, retryPending, hasOlder, loadingOlder, loadOlder, reload: reloadTranscript } = useTranscript(isClaude ? id : null, true)
+  const { entries, found, loaded, error, model, addPending, markFailed, retryPending, hasOlder, loadingOlder, loadOlder, reload: reloadTranscript } = useTranscript(fullChat ? id : null, true)
   const items = useMemo(() => toItems(entries), [entries])
   const status = useAgentStatus(id)
   const waitInfo = useStore((s) => s.chatWaiting[id])
@@ -331,7 +332,7 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
     setRestartingId(null)
     setDropping(false)
   }, [id])
-  // mensagem ao terminal de não-Claude é por card
+  // mensagem ao terminal de quem não tem chat completo é por card
   useEffect(() => {
     setTermText('')
     setTermNotice('')
@@ -413,11 +414,11 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
 
   const exited = status === 'exited'
   const restarting = restartingId === id
-  const working = isClaude && status === 'working'
+  const working = fullChat && status === 'working'
   const waiting = isClaude && status === 'waiting'
   const hibernated = status === 'hibernated'
   const waking = status === 'waking'
-  const inputOff = !isClaude || exited
+  const inputOff = !fullChat || exited
   const wOpts = waitInfo?.options ?? []
   const multi = !!waitInfo?.multi
   const planFallback = waiting && waitInfo?.tool === 'ExitPlanMode' && wOpts.length === 0 && !multi
@@ -589,12 +590,12 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
     if (prev.id === id && prev.model && model && prev.model !== model) {
       say(`Modelo trocado para ${modelName(model)}`)
       const alias = CLAUDE_MODELS.find((m) => m.id !== 'default' && model.toLowerCase().includes(m.id))?.id
-      if (alias) {
+      if (isClaude && alias) {
         const n = useStore.getState().nodes.find((x) => x.id === id)
         if (n?.type === 'terminal' && n.data.model !== alias) useStore.getState().patchCard(id, { model: alias })
       }
     }
-  }, [id, model, say])
+  }, [id, model, say, isClaude])
 
   const cardModelOverride = current?.data.model ?? ''
   const currentModel = cardModelOverride || preset?.model || ''
@@ -611,7 +612,7 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
       ? 'O agente foi encerrado'
       : 'Modelo, esforço e velocidade do agente'
 
-  const showConversation = isClaude && (found || entries.length > 0)
+  const showConversation = fullChat && (found || entries.length > 0)
   const st = status === 'alive' ? 'idle' : status
   const newAgent = useCallback(() => {
     awaitNew.current = new Set(cards.map((c) => c.id))
@@ -756,14 +757,14 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
 
             <div className="chat-scroll" ref={scroller} onScroll={onScroll}>
               <div className="chat-col" role="log" aria-live="polite" aria-relevant="additions" aria-label={`Conversa com ${current.data.title}`}>
-                {!isClaude && (
+                {!fullChat && (
                   <div className="chat-empty chat-terminal-empty">
                     <div className="chat-empty-icon chat-empty-provider">
                       <ProviderIcon id={providerId} model={currentModel} size={34} />
                     </div>
                     <h3>Conversa no terminal</h3>
                     <p>
-                      O chat completo só funciona com agentes Claude Code. Para {KIND_LABEL[kind]}, use o terminal do cartão ou mande uma mensagem direta abaixo.
+                      O chat completo funciona com Claude Code e opencode. Para {KIND_LABEL[kind]}, use o terminal do cartão ou mande uma mensagem direta abaixo.
                     </p>
                     <div className="chat-terminal-actions">
                       <button className="primary chat-big" onClick={() => onOpenTerminal(id)}>
@@ -803,8 +804,22 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
                     )}
                   </div>
                 )}
-                {isClaude && !loaded && <div className="chat-loading">Carregando conversa…</div>}
-                {isClaude && loaded && !showConversation && (
+                {fullChat && !loaded && <div className="chat-loading">Carregando conversa…</div>}
+                {kind === 'opencode' && loaded && !showConversation && !error && !found && (
+                  <div className="chat-empty chat-terminal-empty">
+                    <div className="chat-empty-icon chat-empty-provider">
+                      <ProviderIcon id={providerId} model={currentModel} size={34} />
+                    </div>
+                    <h3>Conversa no terminal</h3>
+                    <p>O opencode ainda não tem uma conversa salva neste cartão. Mande uma mensagem abaixo para começar ou use o terminal do cartão.</p>
+                    <div className="chat-terminal-actions">
+                      <button className="primary chat-big" onClick={() => onOpenTerminal(id)}>
+                        <SquareTerminal size={17} /> Ver no quadro
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {fullChat && loaded && !showConversation && (isClaude || error || found) && (
                   <Empty
                     title={error ? 'Não consegui carregar a conversa' : 'Ainda não há conversa para mostrar'}
                     text={error || (exited ? 'Este agente foi encerrado.' : 'Escreva uma mensagem abaixo para começar.')}
@@ -880,7 +895,7 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
               )}
             </div>
 
-            {(isClaude || exited) && (
+            {(fullChat || exited) && (
             <footer className="chat-input">
               {notice && (
                 <div className="chat-toast" role="status">
@@ -956,7 +971,7 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
                   ))}
                 </div>
               )}
-              {isClaude && (
+              {fullChat && (
                 <>
                   <div className="chat-composer">
                     <textarea
@@ -979,7 +994,7 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
                               : `Mensagem para ${current.data.title}…`
                       }
                       onChange={(e) => setText(e.target.value)}
-                      onPaste={onPaste}
+                      onPaste={isClaude ? onPaste : undefined}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                           e.preventDefault()
