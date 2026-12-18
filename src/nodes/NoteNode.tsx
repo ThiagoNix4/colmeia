@@ -5,6 +5,9 @@ import { registerCard } from '../cardActions'
 import RenameInput from '../components/RenameInput'
 import Ports from '../components/Ports'
 import { Check, Copy, RotateCw, StickyNote, X } from '../components/icons'
+import { toast } from '../toast'
+import { errorText } from '../errors'
+import { askConfirm } from '../confirm'
 
 const AUTOSAVE_MS = 600
 
@@ -40,7 +43,9 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
         textRef.current = r.body
         mtimeRef.current = r.mtime
       })
-      .catch(() => undefined)
+      .catch((err) => {
+        if (alive) toast.erro(`Não consegui ler a nota: ${errorText(err)}`)
+      })
     return () => {
       alive = false
     }
@@ -65,7 +70,10 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
         })
         .catch((err) => {
           if (/conflict/.test(String(err?.message ?? err))) setSave('conflict')
-          else setSave('dirty')
+          else {
+            setSave('dirty')
+            toast.erro(`Não consegui salvar a nota: ${errorText(err)}`)
+          }
         })
     }, AUTOSAVE_MS)
     return () => clearTimeout(timer)
@@ -88,8 +96,9 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
         const cur = await api?.read(ws, n.id)
         await api?.write(ws, n.id, text, cur?.mtime ?? 0)
       }
-      if (base < 0) fork().catch(() => undefined)
-      else api?.write(ws, id, text, base).catch(() => fork().catch(() => undefined))
+      const forkFail = (err: unknown) => toast.erro(`Não consegui salvar a nota "${title}" ao fechar: ${errorText(err)}`)
+      if (base < 0) fork().catch(forkFail)
+      else api?.write(ws, id, text, base).catch(() => fork().catch(forkFail))
     },
     [id]
   )
@@ -114,7 +123,7 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
             mtimeRef.current = r.mtime
             setSave('idle')
           })
-          .catch(() => undefined)
+          .catch((err) => toast.erro(`Não consegui recarregar a nota alterada no disco: ${errorText(err)}`))
       }),
     [id]
   )
@@ -134,10 +143,24 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
   }
 
   const reload = async () => {
-    if (dirty.current && !window.confirm('Descartar as alterações não salvas e recarregar do disco?')) return
+    if (dirty.current) {
+      const ok = await askConfirm({
+        title: 'Descartar alterações não salvas?',
+        body: 'As mudanças não salvas desta nota serão perdidas ao recarregar do disco.',
+        confirmLabel: 'Descartar',
+        danger: true
+      })
+      if (!ok) return
+    }
     const api = notesApi()
-    if (!api) return
-    const r = await api.read(workspace, id).catch(() => undefined)
+    if (!api) {
+      toast.erro('Notas indisponíveis: reinicie o Colmeia para carregar a versão nova.')
+      return
+    }
+    const r = await api.read(workspace, id).catch((err) => {
+      toast.erro(`Não consegui recarregar a nota: ${errorText(err)}`)
+      return undefined
+    })
     if (!r) return
     setText(r.body)
     textRef.current = r.body
@@ -150,10 +173,19 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
   /** Conflito: grava o texto local por cima do disco usando o mtime atual como base. */
   const overwrite = async () => {
     const api = notesApi()
-    if (!api) return
-    const cur = await api.read(workspace, id).catch(() => undefined)
+    if (!api) {
+      toast.erro('Notas indisponíveis: reinicie o Colmeia para carregar a versão nova.')
+      return
+    }
+    const cur = await api.read(workspace, id).catch((err) => {
+      toast.erro(`Não consegui ler a nota antes de sobrescrever: ${errorText(err)}`)
+      return undefined
+    })
     if (!cur) return
-    const r = await api.write(workspace, id, textRef.current, cur.mtime).catch(() => undefined)
+    const r = await api.write(workspace, id, textRef.current, cur.mtime).catch((err) => {
+      toast.erro(`Não consegui sobrescrever a nota: ${errorText(err)}`)
+      return undefined
+    })
     if (!r) return
     mtimeRef.current = r.mtime
     conflictRef.current = false
@@ -166,8 +198,8 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
       await navigator.clipboard.writeText(data.file)
       setCopied(true)
       setTimeout(() => setCopied(false), 1200)
-    } catch {
-      /* sem clipboard */
+    } catch (err) {
+      toast.erro(`Não consegui copiar o caminho: ${errorText(err)}`)
     }
   }
 
@@ -175,7 +207,12 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
     const api = notesApi()
     if (dirty.current) {
       // não perde texto: em conflito/erro mantém o card aberto com a UI de conflito
-      const r = conflictRef.current ? undefined : await api?.write(workspace, id, textRef.current, mtimeRef.current).catch(() => undefined)
+      const r = conflictRef.current
+        ? undefined
+        : await api?.write(workspace, id, textRef.current, mtimeRef.current).catch((err) => {
+            toast.erro(`Não consegui salvar a nota antes de fechar: ${errorText(err)}`)
+            return undefined
+          })
       if (!r) {
         conflictRef.current = true
         setSave('conflict')
@@ -185,7 +222,7 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
       dirty.current = false
     }
     // sai do canvas; o .md continua no vault (deleteFile = false)
-    await api?.remove(workspace, id).catch(() => undefined)
+    await api?.remove(workspace, id).catch((err) => toast.erro(`Não consegui atualizar o índice de notas: ${errorText(err)}`))
     setLeaving(true)
     setTimeout(() => removeNote(id), 180)
   }
@@ -232,13 +269,13 @@ function NoteNode({ id, data, selected }: NodeProps<NoteNodeModel>) {
         <code className="card-id" title={data.file}>
           {(/^[A-Za-z]:[\\/]/.test(data.file) || data.file.startsWith('\\') ? data.file.split(/[\\/]/) : data.file.split('/')).pop()}
         </code>
-        <button className="icon nodrag" title={copied ? 'Caminho copiado' : 'Copiar caminho do .md'} onClick={copyPath}>
+        <button className="icon nodrag" title={copied ? 'Caminho copiado' : 'Copiar caminho do .md'} aria-label={copied ? 'Caminho copiado' : 'Copiar caminho do .md'} onClick={copyPath}>
           {copied ? <Check size={14} /> : <Copy size={14} />}
         </button>
-        <button className="icon nodrag" title="Recarregar do disco" onClick={reload}>
+        <button className="icon nodrag" title="Recarregar do disco" aria-label="Recarregar do disco" onClick={reload}>
           <RotateCw size={14} />
         </button>
-        <button className="icon nodrag danger" title="Fechar (mantém o arquivo)" onClick={close}>
+        <button className="icon nodrag danger" title="Fechar (mantém o arquivo)" aria-label="Fechar (mantém o arquivo)" onClick={close}>
           <X size={14} />
         </button>
       </div>

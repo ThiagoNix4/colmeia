@@ -1,10 +1,14 @@
 import type { Preset } from '../../electron/types'
 import Logo from './Logo'
-import { ProviderIcon, User } from './icons'
+import { User } from './icons'
+import { ProviderIcon } from './ProviderIcon'
 
-/** Avatar redondo do agente: abelha para o Gerente, ícone do provedor para os demais. */
+const KNOWN_TOOL = /^(claude|opencode|codex|gemini|shell)/
+
+/** Avatar redondo do agente: ícone do provedor da ferramenta do card; colmeia se desconhecida. */
 export function AgentAvatar({ preset, presetId, size = 30 }: { preset?: Preset; presetId: string; size?: number }) {
-  if (presetId === 'claude-manager') {
+  const tool = preset?.tool && preset.tool !== 'custom' ? preset.tool : presetId
+  if (!KNOWN_TOOL.test(tool)) {
     return (
       <span className="avatar avatar-bee" style={{ width: size, height: size }} aria-hidden="true">
         <Logo size={Math.round(size * 0.62)} />
@@ -13,7 +17,7 @@ export function AgentAvatar({ preset, presetId, size = 30 }: { preset?: Preset; 
   }
   return (
     <span className="avatar" style={{ width: size, height: size }} aria-hidden="true">
-      <ProviderIcon id={preset?.tool || presetId} size={size} />
+      <ProviderIcon id={tool} size={size} />
     </span>
   )
 }

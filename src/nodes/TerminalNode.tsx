@@ -2,15 +2,19 @@ import { memo, useEffect, useRef, useState } from 'react'
 import { NodeResizer, useReactFlow, type NodeProps } from '@xyflow/react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { SearchAddon } from '@xterm/addon-search'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { freshIds, useStore, type CardNode } from '../store'
 import { subscribe } from '../terminalBus'
 import Ports from '../components/Ports'
 import { installXtermZoomFix } from '../xtermZoomFix'
+import { patchWebglRenderer } from '../xtermWebglFix'
 import { useMem, fmtMB } from '../memBus'
 import { registerCard } from '../cardActions'
 import RenameInput from '../components/RenameInput'
-import { Crosshair, Moon, ProviderIcon, RotateCw, X } from '../components/icons'
+import { ChevronDown, Crosshair, Moon, RotateCw, Search, X } from '../components/icons'
+import { ProviderIcon } from '../components/ProviderIcon'
+import { getTermSettings, useTermSettings } from '../terminalSettings'
 
 // RAM do card (árvore de processos); componente próprio para só ele re-renderizar a cada medição.
 const CardMem = ({ id }: { id: string }) => {
@@ -27,6 +31,82 @@ installXtermZoomFix() // clique/seleção do terminal na célula certa com o can
 
 // Linhas de scrollback do xterm (manter igual ao daemon).
 const SCROLLBACK_LINES = 1500
+
+// Destaque da busca no terminal (cores de acento âmbar do app; o addon exige #RRGGBB).
+const SEARCH_DECORATIONS = {
+  matchBackground: '#3d321b',
+  matchBorder: '#e8b04a',
+  matchOverviewRuler: '#e8b04a',
+  activeMatchBackground: '#e8b04a',
+  activeMatchBorder: '#ffd68a',
+  activeMatchColorOverviewRuler: '#ffd68a'
+}
+
+// Pool LRU de contextos WebGL entre cards (padrão 3: o selecionado + os 2 últimos ativos).
+// Trocar de seleção não recria o contexto a cada clique: o card mais antigo do pool só é
+// rebaixado ao renderer DOM quando um novo ativo precisa de vaga.
+type WebglSlot = {
+  addon: WebglAddon | null
+  seq: number
+  refit: () => void
+}
+const WEBGL_POOL_MAX = 3
+const webglPool: WebglSlot[] = []
+let webglPoolSeq = 0
+// Cards montados em DOM aguardando uma vaga no pool (quando um contexto é liberado).
+const webglWaiters = new Set<() => void>()
+let webglNotifying = false
+
+function webglPoolRemove(slot: WebglSlot): boolean {
+  const i = webglPool.indexOf(slot)
+  if (i < 0) return false
+  webglPool.splice(i, 1)
+  return true
+}
+
+function webglPoolTouch(slot: WebglSlot) {
+  slot.seq = ++webglPoolSeq
+}
+
+function webglNotifyWaiters() {
+  if (webglNotifying) return
+  webglNotifying = true
+  try {
+    for (const claim of [...webglWaiters]) {
+      if (webglPool.length >= WEBGL_POOL_MAX) break
+      claim()
+    }
+  } finally {
+    webglNotifying = false
+  }
+}
+
+function webglSlotDispose(slot: WebglSlot, notify = true) {
+  const removed = webglPoolRemove(slot)
+  const addon = slot.addon
+  slot.addon = null
+  if (addon) {
+    try {
+      addon.dispose()
+    } catch {
+      /* ignora */
+    }
+  }
+  if (notify && removed) webglNotifyWaiters()
+}
+
+function webglPoolMakeRoom(slot: WebglSlot) {
+  while (webglPool.length >= WEBGL_POOL_MAX) {
+    let victim: WebglSlot | undefined
+    for (const e of webglPool) {
+      if (e !== slot && (!victim || e.seq < victim.seq)) victim = e
+    }
+    if (!victim) break
+    // Eviction para um card selecionado não deve acordar um waiter e roubar a vaga.
+    webglSlotDispose(victim, false)
+    victim.refit()
+  }
+}
 
 const THEME = {
   background: '#12151c',
@@ -52,7 +132,11 @@ const THEME = {
   brightWhite: '#ffffff'
 }
 
-const USE_WEBGL = localStorage.getItem('colmeia.webgl') === '1'
+// WebGL ligado por padrão no card ativo: desenha blocos/box drawing com customGlyphs (sem frestas).
+// O addon-webgl 0.19 diverge do DOM com a fonte fracionária (FiraCode 14px = 8,4px/célula): o atlas
+// ignora a fonte (ctx.font com espaço inicial é rejeitado no Chromium) e o renderer faz floor da
+// largura da célula. patchWebglRenderer corrige os dois em runtime; se a API interna mudar, o card
+// cai no renderer DOM. Opt-out: localStorage colmeia.webgl = '0' (configurável nas Configurações).
 const FONT = 'CanvasTerm, "FiraCode Nerd Font Mono", monospace'
 // Carrega a fonte uma vez; o xterm precisa dela pronta para medir as células
 const fontReady = Promise.all([
@@ -76,10 +160,23 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
   const openedRef = useRef(false)
   const wantWebglRef = useRef(false)
   const syncWebglRef = useRef<() => void>(() => {})
+  const applyFontRef = useRef<(n: number) => void>(() => {})
+  const fitRef = useRef<() => void>(() => {})
+  const chatHidden = useStore((s) => s.viewMode === 'chat')
+  const termSettings = useTermSettings()
+  const webglOnRef = useRef(termSettings.webgl)
+  webglOnRef.current = termSettings.webgl
+  const lastFontRef = useRef(getTermSettings().fontSize)
   const typedRef = useRef<string[]>([])
   const waking = useRef(false)
   const fresh = useRef(freshIds.has(id)) // animação de entrada só para card recém-criado
   const [leaving, setLeaving] = useState(false)
+  // Busca no terminal (Ctrl+Shift+F; Ctrl+F continua sendo do shell)
+  const searchAddonRef = useRef<SearchAddon | null>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchResult, setSearchResult] = useState({ index: -1, count: 0 })
   // "trabalhando": o card emitiu saída agora há pouco (sem polling) ou o chat sabe que está ocupado
   const [busy, setBusy] = useState(false)
   const lastInput = useRef(0)
@@ -112,51 +209,142 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
 
-  // WebGL só no card selecionado/ativo
+  // WebGL no card selecionado (prioridade) e também nos demais enquanto houver vaga no pool;
+  // fora do Modo Chat e com colmeia.webgl ligado. O syncWebgl decide se pega/espera vaga.
   useEffect(() => {
-    wantWebglRef.current = !!selected
+    wantWebglRef.current = !!selected && !chatHidden
     syncWebglRef.current()
-  }, [selected, data.status])
+  }, [selected, chatHidden, data.status, termSettings.webgl])
+
+  // Card escondido/hibernado não pisca cursor
+  useEffect(() => {
+    const term = termRef.current
+    if (!term) return
+    const hib = data.status === 'hibernated'
+    const blink = !hib && !chatHidden
+    if (term.options.cursorBlink !== blink) term.options.cursorBlink = blink
+  }, [chatHidden, data.status])
+
+  // Ao voltar do Modo Chat, o host volta a ficar visível: refaz o fit uma vez
+  useEffect(() => {
+    if (chatHidden) return
+    const raf = requestAnimationFrame(() => fitRef.current())
+    return () => cancelAnimationFrame(raf)
+  }, [chatHidden])
+
+  // Tamanho da fonte do terminal aplicado ao vivo em todos os cards (e refaz o fit)
+  useEffect(() => {
+    if (lastFontRef.current === termSettings.fontSize) return
+    lastFontRef.current = termSettings.fontSize
+    applyFontRef.current(termSettings.fontSize)
+  }, [termSettings.fontSize])
 
   // Monta o xterm uma vez por card
   useEffect(() => {
     const host = hostRef.current!
+    const initialHidden = useStore.getState().viewMode === 'chat'
     const term = new Terminal({
       fontFamily: FONT,
-      fontSize: 14,
-      lineHeight: 1.2,
-      cursorBlink: true,
+      fontSize: getTermSettings().fontSize,
+      lineHeight: 1.0,
+      customGlyphs: true,
+      cursorBlink: !initialHidden && data.status !== 'hibernated',
       scrollback: SCROLLBACK_LINES,
       allowProposedApi: true,
       theme: THEME
     })
     termRef.current = term
-    let webgl: WebglAddon | null = null
-    // master switch: localStorage colmeia.webgl; os demais cards usam o renderer DOM
+    let disposed = false
+    const fit = new FitAddon()
+    term.loadAddon(fit)
+    const search = new SearchAddon()
+    term.loadAddon(search)
+    searchAddonRef.current = search
+    const searchResultsSub = search.onDidChangeResults((ev) => setSearchResult({ index: ev.resultIndex, count: ev.resultCount }))
+    // Depois de trocar o renderer (WebGL <-> DOM), refaz o fit e avisa o pty se cols/rows mudarem.
+    const refitAfterRendererChange = () => {
+      if (disposed) return
+      const prevCols = term.cols
+      const prevRows = term.rows
+      try {
+        fit.fit()
+      } catch {
+        return
+      }
+      if (term.cols !== prevCols || term.rows !== prevRows) {
+        window.canvas.pty.resize(id, term.cols, term.rows)
+      }
+    }
+    applyFontRef.current = (size) => {
+      if (disposed) return
+      if (term.options.fontSize !== size) term.options.fontSize = size
+      refitAfterRendererChange()
+    }
+    // Pool LRU de contextos WebGL: qualquer card montado pega um contexto se houver vaga;
+    // se o pool estiver cheio, só o selecionado tem prioridade para expulsar o menos usado.
+    // Ao trocar de seleção o anterior fica no pool (até 3) em vez de ser descartado na hora.
+    const slot: WebglSlot = { addon: null, seq: 0, refit: () => refitAfterRendererChange() }
     const syncWebgl = () => {
-      const want = USE_WEBGL && openedRef.current && wantWebglRef.current && statusRef.current !== 'hibernated'
-      if (want && !webgl) {
-        try {
-          const w = new WebglAddon()
-          w.onContextLoss(() => {
-            w.dispose()
-            if (webgl === w) webgl = null
-          })
-          term.loadAddon(w)
-          webgl = w
-        } catch {
-          /* sem WebGL: usa o renderer DOM */
+      if (disposed) return
+      // Desligado nas configurações, no Modo Chat ou com o card hibernado: sempre DOM.
+      const eligible =
+        webglOnRef.current &&
+        openedRef.current &&
+        statusRef.current !== 'hibernated' &&
+        useStore.getState().viewMode !== 'chat'
+      if (!eligible) {
+        webglWaiters.delete(syncWebgl)
+        if (slot.addon) {
+          webglSlotDispose(slot)
+          refitAfterRendererChange()
         }
-      } else if (!want && webgl) {
-        webgl.dispose()
-        webgl = null
+        return
+      }
+      // Já tem contexto: mantém no pool até ser o mais antigo (LRU).
+      if (slot.addon) {
+        webglWaiters.delete(syncWebgl)
+        if (wantWebglRef.current) webglPoolTouch(slot)
+        return
+      }
+      // Pool cheio e card não selecionado: fica em DOM e espera uma vaga liberar.
+      if (!wantWebglRef.current && webglPool.length >= WEBGL_POOL_MAX) {
+        webglWaiters.add(syncWebgl)
+        return
+      }
+      let w: WebglAddon | null = null
+      try {
+        webglWaiters.delete(syncWebgl)
+        webglPoolMakeRoom(slot)
+        w = new WebglAddon()
+        const created = w
+        created.onContextLoss(() => {
+          // Contexto perdido: descarta e volta ao renderer DOM (não tenta recriar em loop).
+          if (slot.addon !== created) return
+          webglSlotDispose(slot)
+          refitAfterRendererChange()
+        })
+        term.loadAddon(created)
+        if (!patchWebglRenderer(term)) throw new Error('WebGL fix indisponível')
+        slot.addon = created
+        webglPoolTouch(slot)
+        webglPool.push(slot)
+        refitAfterRendererChange()
+        webglNotifyWaiters()
+      } catch {
+        /* sem WebGL (ou API do addon mudou): usa o renderer DOM */
+        try {
+          w?.dispose()
+        } catch {
+          /* ignora */
+        }
+        if (slot.addon === w) slot.addon = null
+        webglPoolRemove(slot)
+        refitAfterRendererChange()
+        webglNotifyWaiters()
       }
     }
     syncWebglRef.current = syncWebgl
     const typed = typedRef.current
-    const fit = new FitAddon()
-    term.loadAddon(fit)
-    let disposed = false
     const opened = fontReady.then(() => {
       if (disposed) return
       term.open(host)
@@ -164,9 +352,14 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
       syncWebgl()
     })
 
-    // Ctrl+Shift+C / Ctrl+Shift+V
+    // Ctrl+Shift+F (busca) / Ctrl+Shift+C / Ctrl+Shift+V — Ctrl+F fica com o shell
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== 'keydown' || !e.ctrlKey || !e.shiftKey) return true
+      if (e.code === 'KeyF') {
+        e.preventDefault()
+        setSearchOpen(true)
+        return false
+      }
       if (e.code === 'KeyC') {
         const sel = term.getSelection()
         if (sel) navigator.clipboard.writeText(sel)
@@ -218,7 +411,8 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     })
 
     const doFit = () => {
-      if (disposed || !host.clientWidth || !host.clientHeight) return
+      // escondido no Modo Chat: ignora fits do ResizeObserver; ao voltar, um fit é feito de novo
+      if (disposed || useStore.getState().viewMode === 'chat' || !host.clientWidth || !host.clientHeight) return
       try {
         fit.fit()
       } catch {
@@ -226,10 +420,12 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
       }
       window.canvas.pty.resize(id, term.cols, term.rows)
     }
+    fitRef.current = doFit
     let raf = 0 as unknown as number
     const ro = new ResizeObserver(() => {
       // debounce 100ms trailing: evita tempestade de SIGWINCH ao redimensionar
       clearTimeout(raf)
+      if (useStore.getState().viewMode === 'chat') return
       raf = window.setTimeout(doFit, 100)
     })
     ro.observe(host)
@@ -247,10 +443,12 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     opened
       .then(() => {
         if (disposed) return
-        try {
-          fit.fit()
-        } catch {
-          /* ainda sem tamanho */
+        if (useStore.getState().viewMode !== 'chat') {
+          try {
+            fit.fit()
+          } catch {
+            /* ainda sem tamanho */
+          }
         }
         return window.canvas.pty.ensure({ id, preset: data.preset, title: data.title, cwd: data.cwd, cols: term.cols, rows: term.rows })
       })
@@ -283,8 +481,13 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
       host.removeEventListener('mouseup', blockRight, true)
       onInput.dispose()
       unsub()
-      webgl?.dispose()
+      searchResultsSub.dispose()
+      searchAddonRef.current = null
+      webglWaiters.delete(syncWebgl)
+      webglSlotDispose(slot)
       syncWebglRef.current = () => {}
+      applyFontRef.current = () => {}
+      fitRef.current = () => {}
       term.dispose()
       termRef.current = null
     }
@@ -295,6 +498,51 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
     setCenter(positionAbsoluteX + (width ?? 0) / 2, positionAbsoluteY + (height ?? 0) / 2, { zoom: 1, duration: 300 })
     setTimeout(() => termRef.current?.focus(), 320)
   }
+
+  // Foco no campo de busca ao abrir (Ctrl+Shift+F)
+  useEffect(() => {
+    if (!searchOpen) return
+    const timer = setTimeout(() => {
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [searchOpen])
+
+  const runSearch = (value: string, backward = false, incremental = false) => {
+    const addon = searchAddonRef.current
+    if (!addon) return
+    if (!value) {
+      addon.clearDecorations()
+      setSearchResult({ index: -1, count: 0 })
+      return
+    }
+    try {
+      if (backward) addon.findPrevious(value, { decorations: SEARCH_DECORATIONS })
+      else addon.findNext(value, { decorations: SEARCH_DECORATIONS, incremental })
+    } catch {
+      /* addon indisponível: ignora */
+    }
+  }
+
+  const onSearchChange = (value: string) => {
+    setSearchQuery(value)
+    runSearch(value, false, true)
+  }
+
+  const closeSearch = () => {
+    searchAddonRef.current?.clearDecorations()
+    setSearchOpen(false)
+    setSearchQuery('')
+    setSearchResult({ index: -1, count: 0 })
+    requestAnimationFrame(() => termRef.current?.focus())
+  }
+
+  const searchLabel = !searchQuery
+    ? ''
+    : searchResult.count > 0
+      ? `${searchResult.index >= 0 ? searchResult.index + 1 : '?'} de ${searchResult.count}`
+      : '0 de 0'
 
   const commitTitle = (value: string) => {
     setEditing(false)
@@ -359,7 +607,7 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
       <NodeResizer isVisible={selected} minWidth={360} minHeight={200} lineClassName="resize-line" handleClassName="resize-handle" />
       <div className="card-header" onDoubleClick={(e) => e.target === e.currentTarget && focusCard()}>
         <span className="card-tool" title={preset?.label ?? data.preset}>
-          <ProviderIcon id={preset?.tool || data.preset} size={18} />
+          <ProviderIcon id={preset?.tool || data.preset} size={16} />
         </span>
         {editing ? (
           <RenameInput className="title-input nodrag" value={data.title} onDone={(v) => (v === null ? setEditing(false) : commitTitle(v))} />
@@ -380,33 +628,105 @@ function TerminalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY
         <code className="card-id" title="ID para a CLI colmeia">
           {id}
         </code>
-        <button className="icon nodrag" title="Focar (zoom 100%)" onClick={focusCard}>
+        <button className="icon nodrag" title="Focar (zoom 100%)" aria-label="Focar (zoom 100%)" onClick={focusCard}>
           <Crosshair size={14} />
         </button>
         <button
           className={`icon nodrag ${data.noHibernate ? 'on' : ''}`}
           title={data.noHibernate ? 'Nunca hibernar (ligado)' : 'Permitir hibernar por ociosidade'}
+          aria-label={data.noHibernate ? 'Nunca hibernar (ligado)' : 'Permitir hibernar por ociosidade'}
           onClick={() => patchCard(id, { noHibernate: !data.noHibernate })}
         >
           <Moon size={14} />
         </button>
-        <button className="icon nodrag" title="Reiniciar" onClick={restart}>
+        <button className="icon nodrag" title="Reiniciar" aria-label="Reiniciar" onClick={restart}>
           <RotateCw size={14} />
         </button>
         {arming ? (
-          <button className="close-confirm nodrag" title="Clique de novo para encerrar este agente" onClick={askClose}>
-            Fechar?
+          <button
+            type="button"
+            className="close-confirm nodrag"
+            title="Clique de novo para fechar"
+            aria-label="Clique de novo para fechar"
+            onClick={askClose}
+          >
+            <X size={13} />
+            <span>Fechar?</span>
+            <i className="close-arm-timer" aria-hidden="true" />
           </button>
         ) : (
-          <button className="icon nodrag danger" title="Fechar" onClick={askClose}>
+          <button type="button" className="icon nodrag danger" title="Fechar" aria-label="Fechar" onClick={askClose}>
             <X size={14} />
           </button>
         )}
       </div>
-      <div className="term-host nodrag nowheel nopan" ref={hostRef} onMouseDown={() => {
-        termRef.current?.focus()
-        void wakeRef.current()
-      }} />
+      {/* Wrapper posicionado: a barra de busca fica sobre o xterm, como irmã (o xterm é dono do seu host) */}
+      <div className="term-wrap">
+        <div
+          className="term-host nodrag nowheel nopan"
+          ref={hostRef}
+          onMouseDown={() => {
+            termRef.current?.focus()
+            void wakeRef.current()
+          }}
+        />
+        {searchOpen && (
+          <div className="term-search nodrag nowheel nopan">
+            <Search size={13} className="term-search-icon" />
+            <input
+              ref={searchInputRef}
+              className="term-search-input"
+              value={searchQuery}
+              placeholder="Buscar no terminal…"
+              aria-label="Buscar no terminal"
+              spellCheck={false}
+              onChange={(e) => onSearchChange(e.target.value)}
+              onKeyDown={(e) => {
+                e.stopPropagation()
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  runSearch(searchQuery, e.shiftKey)
+                } else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  closeSearch()
+                }
+              }}
+            />
+            <span className="term-search-count" aria-live="polite">
+              {searchLabel}
+            </span>
+            <button
+              type="button"
+              className="icon term-search-btn up"
+              title="Resultado anterior (Shift+Enter)"
+              aria-label="Resultado anterior"
+              disabled={!searchQuery}
+              onClick={() => runSearch(searchQuery, true)}
+            >
+              <ChevronDown size={13} />
+            </button>
+            <button
+              type="button"
+              className="icon term-search-btn"
+              title="Próximo resultado (Enter)"
+              aria-label="Próximo resultado"
+              disabled={!searchQuery}
+              onClick={() => runSearch(searchQuery)}
+            >
+              <ChevronDown size={13} />
+            </button>
+            <button
+              type="button"
+              className="icon"
+              title="Fechar busca (Esc)"
+              aria-label="Fechar busca"
+              onClick={closeSearch}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
+      </div>
     </div>
     <Ports />
     </>

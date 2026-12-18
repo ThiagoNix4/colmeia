@@ -1,6 +1,9 @@
 import { create } from 'zustand'
 import { addEdge, applyEdgeChanges, applyNodeChanges, type Edge, type EdgeChange, type Node, type NodeChange } from '@xyflow/react'
 import type { LayoutItem, NoteCard, Preset, Workspace, WorkspaceEdge } from '../electron/types'
+import { toast } from './toast'
+import { errorText } from './errors'
+import { cardKind } from './components/chatUtil'
 
 export type CardData = {
   preset: string
@@ -62,7 +65,9 @@ export function uniqueTitle(base: string, taken: string[]): string {
 /** Agente esperando o usuário (pergunta, permissão ou plano), inferido pelo daemon. */
 export type Waiting = { tool: string; question?: string; options: string[]; multi?: boolean }
 /** Mensagem enviada pela UI que ainda não apareceu na conversa gravada (ou falhou). */
-export type PendingMsg = { id: string; text: string; at: number; failed?: boolean }
+export type PendingMsg = { id: string; text: string; at: number; failed?: boolean; error?: string }
+/** Pergunta de confirmação genérica (ConfirmHost). */
+export type ConfirmAsk = { id: number; title: string; body?: string; confirmLabel?: string; cancelLabel?: string; danger?: boolean }
 // logo depois de responder, o daemon ainda vê a pergunta por um instante: ignora o "esperando" até esse horário
 const waitGrace = new Map<string, number>()
 /** Estado único de um agente (sidebar, cabeçalho e campo de texto usam o mesmo). */
@@ -121,6 +126,8 @@ interface State {
   pruneChat: (keep: Set<string>) => void
   /** Pedido de excluir agente aguardando confirmação (diálogo do app). */
   deleteAsk: { id: string; title: string } | null
+  /** Confirmação genérica (diálogo do app). */
+  confirmAsk: ConfirmAsk | null
   ready: boolean
   workspace: string
   workspaces: string[]
@@ -168,7 +175,7 @@ function scheduleNoteGeometry(get: () => State, node: NoteNode) {
       // workspace lido na hora do disparo (rename no meio do debounce)
       notesApi()
         ?.update(get().workspace, id, patch)
-        .catch(() => undefined)
+        .catch((err) => toast.erro(`Não consegui salvar a posição da nota: ${errorText(err)}`))
     }, 350)
   )
 }
@@ -205,6 +212,7 @@ export const useStore = create<State>((set, get) => ({
     if (!!get().chatWorking[id] !== w) set({ chatWorking: { ...get().chatWorking, [id]: w } })
   },
   deleteAsk: null,
+  confirmAsk: null,
   chatWaiting: {},
   setChatWaiting: (id, w) => {
     const cur = get().chatWaiting[id]
@@ -373,7 +381,7 @@ export const useStore = create<State>((set, get) => ({
     // grava já a posição do freeSpot(), senão o card volta para 0,0 ao reabrir o workspace
     notesApi()
       ?.update(get().workspace, note.id, { x: pos.x, y: pos.y, width, height })
-      .catch(() => undefined)
+      .catch((err) => toast.erro(`Não consegui salvar a posição da nota: ${errorText(err)}`))
   },
   removeCard: (id) =>
     set({
@@ -401,7 +409,7 @@ export const useStore = create<State>((set, get) => ({
     if (patch.title) {
       notesApi()
         ?.update(get().workspace, id, { title: patch.title })
-        .catch(() => undefined)
+        .catch((err) => toast.erro(`Não consegui salvar o título da nota: ${errorText(err)}`))
     }
   },
   set: (s) => set(s)
@@ -418,8 +426,9 @@ export function agentStatusOf(s: Snap, id: string): AgentStatus {
   const gone = lv ? !lv.alive && !lv.hibernated : n.data.status === 'exited'
   if (gone) return 'exited'
   if (hib) return s.chatWaking[id] ? 'waking' : 'hibernated'
-  if (s.chatWaiting[id]) return 'waiting'
-  if (s.chatWorking[id]) return 'working'
+  const isClaude = cardKind(s.presets.find((p) => p.id === n.data.preset), n.data.preset) === 'claude'
+  if (isClaude && s.chatWaiting[id]) return 'waiting'
+  if (isClaude && s.chatWorking[id]) return 'working'
   return 'alive'
 }
 

@@ -44,12 +44,37 @@ func TestResolveCwdOrder(t *testing.T) {
 // hibFake: Manager mínimo em memória para testar wake/sweeper.
 type hibFake struct {
 	term.Manager
-	mu    sync.Mutex
-	infos map[string]*term.Info
-	desc  map[string]int
-	sent  []string
-	woke  int
-	hib   []string
+	mu            sync.Mutex
+	infos         map[string]*term.Info
+	desc          map[string]int
+	sent          []string
+	woke          int
+	hib           []string
+	wakeErr       error
+	wakeDead      bool
+	readText      string
+	readScreen    string
+	waitCalls     int
+	waitNeverIdle bool
+	waitIdle      time.Duration
+	waitTimeout   time.Duration
+}
+
+func (f *hibFake) Read(string, int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.readText, nil
+}
+func (f *hibFake) ReadScreen(string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.readScreen, nil
+}
+func (f *hibFake) WaitIdleCalls() int { f.mu.Lock(); defer f.mu.Unlock(); return f.waitCalls }
+func (f *hibFake) LastWait() (time.Duration, time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.waitIdle, f.waitTimeout
 }
 
 func (f *hibFake) Get(id string) (term.Info, bool) {
@@ -79,11 +104,26 @@ func (f *hibFake) Hibernate(id string) error {
 func (f *hibFake) Wake(r term.SpawnReq) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.infos[r.ID].Hibernated, f.infos[r.ID].Alive = false, true
+	if f.wakeErr != nil {
+		return f.wakeErr
+	}
 	f.woke++
+	if f.wakeDead {
+		f.infos[r.ID].Hibernated, f.infos[r.ID].Alive = false, false
+		return nil
+	}
+	f.infos[r.ID].Hibernated, f.infos[r.ID].Alive = false, true
 	return nil
 }
-func (f *hibFake) WaitIdle(string, time.Duration, time.Duration) (bool, time.Duration) {
+func (f *hibFake) WaitIdle(_ string, idle, timeout time.Duration) (bool, time.Duration) {
+	f.mu.Lock()
+	f.waitCalls++
+	f.waitIdle, f.waitTimeout = idle, timeout
+	never := f.waitNeverIdle
+	f.mu.Unlock()
+	if never {
+		return false, timeout
+	}
 	return true, 0
 }
 func (f *hibFake) Descendants(id string) int {
@@ -94,7 +134,7 @@ func (f *hibFake) Descendants(id string) int {
 func (f *hibFake) Send(id, text string, enter bool) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.infos[id].Hibernated {
+	if f.infos[id] == nil || !f.infos[id].Alive || f.infos[id].Hibernated {
 		return false
 	}
 	f.sent = append(f.sent, id+":"+text)
@@ -127,6 +167,181 @@ func TestSendWakesHibernated(t *testing.T) {
 	}
 }
 
+func TestCLISendWakesHibernated(t *testing.T) {
+	f := &hibFake{infos: map[string]*term.Info{"c1": {ID: "c1", Preset: "agent", Hibernated: true}}}
+	s := newHibServer(t, f)
+	if _, err := s.handleCLI("", "send", Args{"id": "c1", "text": "oi"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.woke != 1 || len(f.sent) != 1 || f.sent[0] != "c1:oi" {
+		t.Fatalf("woke=%d sent=%v", f.woke, f.sent)
+	}
+}
+
+func TestCLISendWakeErrorIsClear(t *testing.T) {
+	f := &hibFake{
+		infos:   map[string]*term.Info{"c1": {ID: "c1", Preset: "agent", Hibernated: true}},
+		wakeErr: errors.New("opencode recusou --session"),
+	}
+	s := newHibServer(t, f)
+	_, err := s.handleCLI("", "send", Args{"id": "c1", "text": "oi"})
+	if err == nil || !strings.Contains(err.Error(), "acordar") || !strings.Contains(err.Error(), "--session") {
+		t.Fatalf("erro do wake deve aparecer no send, veio %v", err)
+	}
+	if strings.Count(strings.ToLower(err.Error()), "acordar") != 1 {
+		t.Fatalf("prefixo de wake duplicado: %v", err)
+	}
+	if strings.Contains(err.Error(), "card encerrado") {
+		t.Fatalf("erro não pode ser mascarado como card encerrado: %v", err)
+	}
+	if len(f.sent) != 0 {
+		t.Fatalf("não pode enviar quando o wake falha: %v", f.sent)
+	}
+}
+
+func TestSendWaitsReadyForFreshCard(t *testing.T) {
+	now := time.Now()
+	f := &hibFake{infos: map[string]*term.Info{
+		"c1": {ID: "c1", Preset: "agent", Alive: true, Created: now.Add(-time.Second), LastActive: now},
+	}}
+	s := newHibServer(t, f)
+	if _, err := s.handleCLI("", "send", Args{"id": "c1", "text": "oi"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.WaitIdleCalls() == 0 {
+		t.Fatal("send em card recém-criado deve esperar ficar pronto (WaitIdle)")
+	}
+	if len(f.sent) != 1 || f.sent[0] != "c1:oi" {
+		t.Fatalf("sent=%v", f.sent)
+	}
+}
+
+func TestSendProceedsWhenCardNeverIdles(t *testing.T) {
+	now := time.Now()
+	f := &hibFake{
+		infos: map[string]*term.Info{
+			"c1": {ID: "c1", Preset: "agent", Alive: true, Created: now.Add(-time.Second), LastActive: now},
+		},
+		waitNeverIdle: true, // card continua emitindo saída (spinner): nunca fica ocioso
+	}
+	s := newHibServer(t, f)
+	if _, err := s.handleCLI("", "send", Args{"id": "c1", "text": "oi"}); err != nil {
+		t.Fatalf("não ficar ocioso não pode dar erro: %v", err)
+	}
+	if f.WaitIdleCalls() == 0 {
+		t.Fatal("deveria tentar esperar ficar ocioso ao menos uma vez")
+	}
+	idle, timeout := f.LastWait()
+	if idle <= 0 || timeout <= 0 || timeout > 3*time.Second {
+		t.Fatalf("espera de idle deve ser limitada (~2-3s), veio idle=%v timeout=%v", idle, timeout)
+	}
+	if len(f.sent) != 1 || f.sent[0] != "c1:oi" {
+		t.Fatalf("deveria enviar mesmo sem ficar ocioso: %v", f.sent)
+	}
+}
+
+func TestCLIKeyWakesHibernated(t *testing.T) {
+	f := &hibFake{infos: map[string]*term.Info{"c1": {ID: "c1", Preset: "agent", Hibernated: true}}, desc: map[string]int{}}
+	s := newHibServer(t, f)
+	if _, err := s.handleCLI("", "key", Args{"id": "c1", "data": "\x03"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.woke != 1 || len(f.sent) != 1 || f.sent[0] != "c1:\x03" {
+		t.Fatalf("woke=%d sent=%v", f.woke, f.sent)
+	}
+}
+
+func TestCLIKeyReturnsError(t *testing.T) {
+	f := &hibFake{
+		infos:   map[string]*term.Info{"c1": {ID: "c1", Preset: "agent", Hibernated: true}},
+		wakeErr: errors.New("wake falhou"),
+	}
+	s := newHibServer(t, f)
+	_, err := s.handleCLI("", "key", Args{"id": "c1", "data": "\x03"})
+	if err == nil || !strings.Contains(err.Error(), "acordar") || !strings.Contains(err.Error(), "wake falhou") {
+		t.Fatalf("key deve devolver erro do wake, veio %v", err)
+	}
+	dead := &hibFake{infos: map[string]*term.Info{"c1": {ID: "c1", Preset: "agent", Alive: false}}}
+	s2 := newHibServer(t, dead)
+	_, err = s2.handleCLI("", "key", Args{"id": "c1", "data": "\x03"})
+	if err == nil || !strings.Contains(err.Error(), "encerrado") {
+		t.Fatalf("key em card morto deve dar erro real, veio %v", err)
+	}
+}
+
+func TestCLIBroadcastReportsFailedCards(t *testing.T) {
+	f := &hibFake{
+		infos: map[string]*term.Info{
+			"ok":   {ID: "ok", Preset: "agent", Alive: true},
+			"dead": {ID: "dead", Preset: "agent", Alive: false},
+			"hib":  {ID: "hib", Preset: "agent", Hibernated: true},
+		},
+		desc: map[string]int{},
+	}
+	s := newHibServer(t, f)
+	res, err := s.handleCLI("", "broadcast", Args{"text": "oi", "ids": []any{"ok", "dead", "hib"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := res.(Args)
+	sent, _ := m["sent"].([]string)
+	if strings.Join(sent, ",") != "ok,hib" {
+		t.Fatalf("sent=%v", m["sent"])
+	}
+	failed, _ := m["failed"].([]Args)
+	if len(failed) != 1 {
+		t.Fatalf("falhas por card = %v", m["failed"])
+	}
+	errMsg, _ := failed[0]["error"].(string)
+	if failed[0]["id"] != "dead" || !strings.Contains(errMsg, "encerrado") {
+		t.Fatalf("falhas por card = %v", m["failed"])
+	}
+	if f.woke != 1 {
+		t.Fatalf("broadcast deve acordar hibernado, woke=%d", f.woke)
+	}
+}
+
+func TestWakeErrorCleansScreenLine(t *testing.T) {
+	f := &hibFake{
+		infos:    map[string]*term.Info{"c1": {ID: "c1", Preset: "agent", Hibernated: true}},
+		readText: "╭────────╮\n│ borda  │\n│  falhou    feio  │\n╰────────╯\n",
+		wakeDead: true,
+		desc:     map[string]int{},
+	}
+	s := newHibServer(t, f)
+	err := s.wake("c1")
+	if err == nil {
+		t.Fatal("wake de card que morreu deve dar erro")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "card c1 encerrou ao acordar: falhou feio") {
+		t.Fatalf("mensagem deveria limpar a linha: %q", msg)
+	}
+	if strings.ContainsAny(msg, "│╭╮╰╯─") {
+		t.Fatalf("mensagem não deve conter box drawing: %q", msg)
+	}
+	if strings.Count(strings.ToLower(msg), "acordar") != 1 {
+		t.Fatalf("prefixo duplicado: %q", msg)
+	}
+
+	long := &hibFake{
+		infos:    map[string]*term.Info{"c1": {ID: "c1", Preset: "agent", Hibernated: true}},
+		readText: "│" + strings.Repeat("x", 300) + "│\n",
+		wakeDead: true,
+		desc:     map[string]int{},
+	}
+	s2 := newHibServer(t, long)
+	err = s2.wake("c1")
+	if err == nil {
+		t.Fatal("wake deveria falhar")
+	}
+	const prefix = "card c1 encerrou ao acordar: "
+	line := strings.TrimPrefix(err.Error(), prefix)
+	if line == err.Error() || len([]rune(line)) > 120 {
+		t.Fatalf("linha deveria ser cortada em ~120 caracteres: %q", err.Error())
+	}
+}
+
 func TestSweepSkips(t *testing.T) {
 	old := time.Now().Add(-time.Hour)
 	mk := func(id, preset string) *term.Info {
@@ -138,36 +353,60 @@ func TestSweepSkips(t *testing.T) {
 			"shell": mk("shell", "sh"), "nohib": mk("nohib", "agent"), "busy": mk("busy", "agent"),
 			"fresh": {ID: "fresh", Preset: "agent", Alive: true, LastActive: time.Now()},
 		},
-		desc: map[string]int{},
+		desc: map[string]int{"busy": 3},
 	}
 	s := newHibServer(t, f)
 	_ = store.SaveWorkspace(store.Workspace{"name": "default", "cards": []any{map[string]any{"id": "nohib", "noHibernate": true}}})
+	s.setBase("busy", 1) // baseline anterior: build novo (3 > 1) = card ocupado
 	s.cardFocus(Args{"id": "focus"})
-	s.hibernateSweep(5) // 1º passe: baseline (busy=0)
-	f.mu.Lock()
-	for _, id := range []string{"ok", "focus"} { // busy segue o fluxo original do teste
-		f.infos[id].Hibernated, f.infos[id].Alive = false, true
-	}
-	f.hib = nil
-	f.mu.Unlock()
-	f.desc["busy"] = 3 // build longo iniciou depois do baseline
 	s.hibernateSweep(5)
 	got := map[string]bool{}
 	for _, id := range f.hib {
 		got[id] = true
 	}
-	if len(f.hib) != 2 || !got["ok"] || !got["focus"] {
-		t.Fatalf("só 'ok' e 'focus' (foco não protege) hibernam, got %v", f.hib)
+	if len(f.hib) != 1 || !got["ok"] {
+		t.Fatalf("só 'ok' deve hibernar (foco/build ocupado/etc protegidos), got %v", f.hib)
 	}
 }
 
-func TestSweepIgnoresFocusAndUsesOneMinute(t *testing.T) {
+func TestSweepFocusProtectsRecentlyAndExpires(t *testing.T) {
+	old := time.Now().Add(-time.Hour)
+	mk := func(id string) *term.Info {
+		return &term.Info{ID: id, Preset: "agent", Alive: true, LastActive: old}
+	}
+	f := &hibFake{
+		infos: map[string]*term.Info{"focus": mk("focus"), "visible": mk("visible"), "other": mk("other")},
+		desc:  map[string]int{},
+	}
+	s := newHibServer(t, f)
+	s.cardFocus(Args{"id": "focus", "visible": []any{"visible"}})
+	s.hibernateSweep(1)
+	if got := strings.Join(f.hib, ","); got != "other" {
+		t.Fatalf("foco/visível recente não podem hibernar; só 'other' deveria, got %q", got)
+	}
+	f.mu.Lock()
+	f.hib = nil
+	f.mu.Unlock()
+	s.mu.Lock()
+	s.focusAt = time.Now().Add(-focusTTL - time.Second) // UI fechou: foco expira
+	s.mu.Unlock()
+	s.hibernateSweep(1)
+	got := map[string]bool{}
+	for _, id := range f.hib {
+		got[id] = true
+	}
+	if !got["focus"] || !got["visible"] {
+		t.Fatalf("após expirar o foco os cards devem hibernar, got %v", f.hib)
+	}
+}
+
+func TestSweepUsesOneMinuteWithoutFocusReport(t *testing.T) {
 	f := &hibFake{infos: map[string]*term.Info{
 		"idle":   {ID: "idle", Preset: "agent", Alive: true, LastActive: time.Now().Add(-70 * time.Second)},
 		"recent": {ID: "recent", Preset: "agent", Alive: true, LastActive: time.Now().Add(-30 * time.Second)},
 	}, desc: map[string]int{}}
 	s := newHibServer(t, f)
-	s.uis = []*conn{{}} // UI conectada sem relatório de foco: não bloqueia mais
+	s.uis = []*conn{{}} // UI conectada sem relatório de foco: não bloqueia
 	s.hibernateSweep(1)
 	if len(f.hib) != 1 || f.hib[0] != "idle" {
 		t.Fatalf("1 min: só 'idle' hiberna, got %v", f.hib)
@@ -188,8 +427,11 @@ func TestIsResumableAgent(t *testing.T) {
 func (f *hibFake) Write(id string, d []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.infos[id].Hibernated {
+	if f.infos[id] == nil || f.infos[id].Hibernated {
 		return errors.New("hibernado")
+	}
+	if !f.infos[id].Alive {
+		return errors.New("card encerrado")
 	}
 	f.sent = append(f.sent, id+":"+string(d))
 	return nil

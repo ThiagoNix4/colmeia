@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ProviderModel, ProviderStatus } from '../../electron/types'
 import { INSTALL, LOGIN_HINT } from './providerInfo'
-import { ChevronLeft, Loader2, ProviderIcon, Search, Star, TerminalSquare } from './icons'
+import { ChevronLeft, Loader2, Search, Star, TerminalSquare } from './icons'
+import { ProviderIcon } from './ProviderIcon'
 
 interface Props {
   onNewCard: (presetId: string) => void
@@ -243,7 +244,7 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
   return (
     <div className="ap-picker">
       <div className="ap-head">
-        <button className="icon" onClick={onBack} title="Voltar">
+        <button className="icon" onClick={onBack} title="Voltar" aria-label="Voltar">
           <ChevronLeft size={16} />
         </button>
         <span>Novo agente</span>
@@ -262,8 +263,9 @@ export default function AgentPicker({ onNewCard, onBack, onAdvanced }: Props) {
               className={`ap-rail-btn${selected === p.id ? ' on' : ''}`}
               onClick={() => selectProvider(p.id)}
               title={`${p.label} · ${statusText(p.status)}`}
+              aria-label={`${p.label} · ${statusText(p.status)}`}
             >
-              <ProviderIcon id={p.id} size={26} />
+              <ProviderIcon id={p.id} size={20} />
               <span className={`ap-dot ${statusTone(p.status)}`} />
             </button>
           ))}

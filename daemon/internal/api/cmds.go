@@ -586,8 +586,8 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		if err := trustBlocked(t, id); err != nil {
 			return nil, err
 		}
-		if !t.Send(id, text, a["enter"] != false) {
-			return nil, errors.New("card encerrado")
+		if err := (waker{s.cfg.Term, s}).sendErr(id, text, a["enter"] != false); err != nil {
+			return nil, err
 		}
 		if from != "" { // a UI mostra um pulso no link
 			s.emit(Args{"type": "sent", "from": from, "to": id})
@@ -612,8 +612,8 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		if err := trustBlocked(t, id); err != nil {
 			return nil, err
 		}
-		if !t.Send(id, reset, true) {
-			return nil, errors.New("card encerrado")
+		if err := (waker{s.cfg.Term, s}).sendErr(id, reset, true); err != nil {
+			return nil, err
 		}
 		return Args{"id": id, "cleared": reset}, nil
 	case "key":
@@ -628,7 +628,9 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		_ = t.Write(id, []byte(data))
+		if err := (waker{s.cfg.Term, s}).writeErr(id, []byte(data)); err != nil {
+			return nil, err
+		}
 		return Args{"id": id}, nil
 	case "broadcast":
 		text, err := str(a["text"], "text")
@@ -659,24 +661,30 @@ func (s *Server) handleCLI(from, cmd string, a Args) (any, error) {
 			}
 		}
 		self, _ := a["exclude"].(string)
+		w := waker{s.cfg.Term, s}
 		sent := []string{}
 		blocked := []string{}
+		failed := []Args{}
 		for _, id := range ids {
 			if id == self {
 				continue
 			}
 			if err := trustBlocked(t, id); err != nil {
 				blocked = append(blocked, err.Error())
+				failed = append(failed, Args{"id": id, "error": err.Error()})
 				continue
 			}
-			if t.Send(id, text, a["enter"] != false) {
-				sent = append(sent, id)
+			if err := w.sendErr(id, text, a["enter"] != false); err != nil {
+				failed = append(failed, Args{"id": id, "error": err.Error()})
+				continue
 			}
+			sent = append(sent, id)
 		}
+		out := Args{"sent": sent, "failed": failed}
 		if len(blocked) > 0 {
-			return Args{"sent": sent, "blocked": blocked}, nil
+			out["blocked"] = blocked
 		}
-		return Args{"sent": sent}, nil
+		return out, nil
 	case "read":
 		id, err := s.resolveCard(a["id"])
 		if err != nil {

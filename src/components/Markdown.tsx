@@ -1,5 +1,8 @@
 import { Fragment, memo, useState, type ReactNode } from 'react'
 import { Check, Copy } from './icons'
+import { createHighlighter, type HighlightSearch } from './highlight'
+
+type Highlighter = (text: string) => ReactNode[]
 
 // Markdown mínimo e seguro para o Modo Chat: tudo vira elemento React (nunca HTML cru),
 // então o texto do agente é sempre escapado. Suporta negrito, itálico, `código`, blocos de
@@ -9,38 +12,39 @@ const INLINE = /(`+)([^`]+?)\1|\*\*([^*]+?)\*\*|\*([^*\s][^*]*?)\*|\[([^\]]+)\]\
 
 const safeUrl = (u: string) => (/^(https?:\/\/|mailto:)/i.test(u) ? u : null)
 
-function inline(text: string, key = ''): ReactNode[] {
+function inline(text: string, key = '', h?: Highlighter): ReactNode[] {
   const out: ReactNode[] = []
   let last = 0
   let n = 0
+  const push = (s: string) => {
+    out.push(...(h ? h(s) : [s]))
+  }
   for (const m of text.matchAll(INLINE)) {
     const at = m.index ?? 0
-    if (at > last) out.push(text.slice(last, at))
+    if (at > last) push(text.slice(last, at))
     const k = `${key}${n++}`
-    if (m[2] !== undefined) out.push(<code key={k}>{m[2]}</code>)
-    else if (m[3] !== undefined) out.push(<strong key={k}>{inline(m[3], k + '.')}</strong>)
-    else if (m[4] !== undefined) out.push(<em key={k}>{inline(m[4], k + '.')}</em>)
+    if (m[2] !== undefined) out.push(<code key={k}>{h ? h(m[2]) : m[2]}</code>)
+    else if (m[3] !== undefined) out.push(<strong key={k}>{inline(m[3], k + '.', h)}</strong>)
+    else if (m[4] !== undefined) out.push(<em key={k}>{inline(m[4], k + '.', h)}</em>)
     else if (m[5] !== undefined) {
       const href = safeUrl(m[6])
-      out.push(
-        href ? (
+      if (href)
+        out.push(
           <a key={k} href={href} target="_blank" rel="noreferrer noopener">
-            {inline(m[5], k + '.')}
+            {inline(m[5], k + '.', h)}
           </a>
-        ) : (
-          m[0]
         )
-      )
+      else push(m[0])
     } else if (m[7] !== undefined) {
       out.push(
         <a key={k} href={m[7]} target="_blank" rel="noreferrer noopener">
-          {m[7]}
+          {h ? h(m[7]) : m[7]}
         </a>
       )
     }
     last = at + m[0].length
   }
-  if (last < text.length) out.push(text.slice(last))
+  if (last < text.length) push(text.slice(last))
   return out
 }
 
@@ -50,7 +54,7 @@ const reHr = /^\s*([-*_])(\s*\1){2,}\s*$/
 const reQuote = /^\s*>\s?(.*)$/
 const reItem = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/
 
-function blocks(src: string): ReactNode[] {
+function blocks(src: string, h?: Highlighter): ReactNode[] {
   const lines = src.replace(/\r\n?/g, '\n').split('\n')
   const out: ReactNode[] = []
   let i = 0
@@ -68,15 +72,13 @@ function blocks(src: string): ReactNode[] {
       i++
       while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) code.push(lines[i++])
       i++ // fecha a cerca (ou fim do texto, com a cerca ainda aberta)
-      out.push(
-        <CodeBlock key={key} lang={fence[1]} code={code.join('\n')} />
-      )
+      out.push(<CodeBlock key={key} lang={fence[1]} code={code.join('\n')} h={h} />)
       continue
     }
     const head = line.match(reHead)
     if (head) {
       const Tag = `h${Math.min(head[1].length + 2, 6)}` as 'h3'
-      out.push(<Tag key={key}>{inline(head[2])}</Tag>)
+      out.push(<Tag key={key}>{inline(head[2], '', h)}</Tag>)
       i++
       continue
     }
@@ -88,7 +90,7 @@ function blocks(src: string): ReactNode[] {
     if (reQuote.test(line)) {
       const q: string[] = []
       while (i < lines.length && reQuote.test(lines[i])) q.push(lines[i++].replace(reQuote, '$1'))
-      out.push(<blockquote key={key}>{blocks(q.join('\n'))}</blockquote>)
+      out.push(<blockquote key={key}>{blocks(q.join('\n'), h)}</blockquote>)
       continue
     }
     if (reItem.test(line)) {
@@ -104,7 +106,7 @@ function blocks(src: string): ReactNode[] {
         <List key={key}>
           {items.map((it, j) => (
             <li key={j} style={it.depth ? { marginLeft: it.depth * 16 } : undefined}>
-              {inline(it.text, `l${j}.`)}
+              {inline(it.text, `l${j}.`, h)}
             </li>
           ))}
         </List>
@@ -118,7 +120,7 @@ function blocks(src: string): ReactNode[] {
         {para.map((l, j) => (
           <Fragment key={j}>
             {j > 0 && <br />}
-            {inline(l, `p${j}.`)}
+            {inline(l, `p${j}.`, h)}
           </Fragment>
         ))}
       </p>
@@ -128,7 +130,7 @@ function blocks(src: string): ReactNode[] {
 }
 
 /** Bloco de código com o botão "Copiar". */
-function CodeBlock({ lang, code }: { lang?: string; code: string }) {
+function CodeBlock({ lang, code, h }: { lang?: string; code: string; h?: Highlighter }) {
   const [copied, setCopied] = useState(false)
   const copy = async () => {
     try {
@@ -149,14 +151,15 @@ function CodeBlock({ lang, code }: { lang?: string; code: string }) {
         </button>
       </div>
       <pre className="md-pre">
-        <code>{code}</code>
+        <code>{h ? h(code) : code}</code>
       </pre>
     </div>
   )
 }
 
-function Markdown({ text }: { text: string }) {
-  return <div className="md">{blocks(text)}</div>
+function Markdown({ text, search }: { text: string; search?: HighlightSearch }) {
+  const h = search && search.query ? createHighlighter(search) : undefined
+  return <div className="md">{blocks(text, h)}</div>
 }
 
 export default memo(Markdown)

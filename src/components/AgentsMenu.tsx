@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
 import type { AgentTool, Preset, ProviderModel } from '../../electron/types'
 import AgentPicker from './AgentPicker'
-import { ChevronDown, Pencil, Plus, ProviderIcon, Trash2 } from './icons'
+import { ChevronDown, Pencil, Plus, Trash2 } from './icons'
+import { ProviderIcon } from './ProviderIcon'
+import { toast } from '../toast'
+import { errorText } from '../errors'
 
 interface Props {
   onNewCard: (presetId: string) => void
@@ -74,11 +77,11 @@ const defaultName = (tool: AgentTool, model: string) => {
 // Nome amigável do provider (só os três principais; demais caem no label da ferramenta).
 const PROVIDER_NAME: Record<string, string> = { claude: 'Claude', opencode: 'opencode', codex: 'Codex' }
 
-/** Subtítulo amigável (nunca o comando cru, que fica só no tooltip). */
+/** Subtítulo amigável (nunca o comando cru, que fica só no diálogo de edição). */
 function subtitle(p: Preset): string {
-  if (p.id === 'shell') return 'Terminal'
-  if (p.id === 'claude-manager') return 'Claude Code · coordena os outros cards'
-  if (p.id === 'claude-reviewer') return 'Claude Code · revisa o trabalho'
+  if (p.id === 'shell') return 'Terminal (shell puro)'
+  if (p.id === 'claude-manager') return 'Gerente · coordena os outros cards'
+  if (p.id === 'claude-reviewer') return 'Revisor · revisa o trabalho'
   if (p.hub) {
     const m = p.model ?? ''
     if (m.startsWith('opencode/')) return 'OpenCode Zen'
@@ -88,7 +91,27 @@ function subtitle(p: Preset): string {
   }
   if (p.tool && p.model) return `${PROVIDER_NAME[p.tool] ?? toolLabel(p.tool)} · ${p.model}`
   if (p.tool) return PROVIDER_NAME[p.tool] ?? toolLabel(p.tool)
-  return 'Terminal'
+  return 'Terminal (shell puro)'
+}
+
+/** Tooltip amigável do preset: descrição + ferramenta + modelo (nunca o comando cru). */
+function friendlyTip(p: Preset): string {
+  const desc =
+    p.id === 'shell'
+      ? 'Terminal (shell puro)'
+      : p.id === 'claude-manager'
+        ? 'Gerente · coordena os outros cards'
+        : p.id === 'claude-reviewer'
+          ? 'Revisor · revisa o trabalho'
+          : p.hub
+            ? `Agente do hub · ${subtitle(p)}`
+            : p.label
+  const lines = [desc]
+  if (p.tool && p.tool !== 'custom') {
+    lines.push(`Ferramenta: ${toolLabel(p.tool)}`)
+    lines.push(`Modelo: ${p.model?.trim() || 'padrão'}`)
+  }
+  return lines.join('\n')
 }
 
 export default function AgentsMenu({ onNewCard }: Props) {
@@ -127,12 +150,13 @@ export default function AgentsMenu({ onNewCard }: Props) {
     }
   }, [open, hasDraft, picker])
 
-  const close = () => {
+  const close = (launched = false) => {
     setOpen(false)
     setDraft(null)
     setPicker(false)
     setConfirmId(null)
     setError('')
+    window.dispatchEvent(new CustomEvent('colmeia:agents-closed', { detail: { launched } }))
   }
 
   const builtins = presets.filter((p) => p.builtin && p.id !== 'shell')
@@ -240,7 +264,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
 
   const launch = (id: string) => {
     onNewCard(id)
-    close()
+    close(true)
   }
 
   const row = (p: Preset, editable: boolean) => (
@@ -253,8 +277,8 @@ export default function AgentsMenu({ onNewCard }: Props) {
         </div>
       ) : (
         <>
-          <button className="agent-main" onClick={() => launch(p.id)} title={p.command || 'shell'}>
-            <ProviderIcon id={p.tool ?? 'shell'} size={22} />
+          <button className="agent-main" onClick={() => launch(p.id)} title={friendlyTip(p)}>
+            <ProviderIcon id={p.tool ?? 'shell'} size={20} />
             <span className="agent-text">
               <span className="agent-name">{p.label}</span>
               <span className="agent-sub">{subtitle(p)}</span>
@@ -262,8 +286,8 @@ export default function AgentsMenu({ onNewCard }: Props) {
           </button>
           {(editable || p.configurable) && (
             <span className="agent-actions">
-              <button className="icon" title="Editar" onClick={() => edit(p)}><Pencil size={14} /></button>
-              {editable && <button className="icon danger" title="Excluir" onClick={() => setConfirmId(p.id)}><Trash2 size={14} /></button>}
+              <button className="icon" title="Editar" aria-label="Editar" onClick={() => edit(p)}><Pencil size={14} /></button>
+              {editable && <button className="icon danger" title="Excluir" aria-label="Excluir" onClick={() => setConfirmId(p.id)}><Trash2 size={14} /></button>}
             </span>
           )}
         </>
@@ -285,7 +309,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
     window.canvas.providers
       .models(draft.tool)
       .then((r) => live && setToolModels(r.models))
-      .catch(() => {})
+      .catch((e) => live && toast.erro(`Não consegui carregar os modelos de ${draft.tool}: ${errorText(e)}`))
     return () => {
       live = false
     }
@@ -293,7 +317,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
 
   return (
     <div className="agents" ref={root}>
-      <button className="tool-btn primary" onClick={() => (open ? close() : setOpen(true))} title="Seus agentes">
+      <button className="tool-btn primary" onClick={() => (open ? close() : setOpen(true))} title="Seus agentes" aria-haspopup="dialog" aria-expanded={open}>
         <Plus size={16} />
         <span className="lbl">Agente</span>
         <ChevronDown size={14} />
@@ -367,7 +391,7 @@ export default function AgentsMenu({ onNewCard }: Props) {
               </label>
               {(!draft.manager || draft.builtin) && <div className="agent-colors">
                 {COLORS.map((c) => (
-                  <button key={c} type="button" className={`swatch${draft.color === c ? ' on' : ''}`} style={{ background: c }} onClick={() => patch({ color: c })} />
+                  <button key={c} type="button" className={`swatch${draft.color === c ? ' on' : ''}`} style={{ background: c }} aria-label={`Cor ${c}`} onClick={() => patch({ color: c })} />
                 ))}
                 <input type="color" value={draft.color} onChange={(e) => patch({ color: e.target.value })} />
               </div>}

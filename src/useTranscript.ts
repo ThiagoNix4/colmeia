@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { TranscriptEntry } from '../electron/types'
-import { useStore, type PendingMsg } from './store'
+import { agentStatusOf, useStore, type PendingMsg } from './store'
 
 const POLL_MS = 1500
+const POLL_MAX_MS = 10_000
 const MAX_ENTRIES = 600
 const PENDING_MS = 60_000
 const PENDING_WORKING_MS = 20_000
@@ -12,6 +13,8 @@ export interface ChatEntry extends TranscriptEntry {
   pending?: boolean
   /** O envio falhou (daemon não aceitou). */
   failed?: boolean
+  /** Motivo da falha de envio. */
+  error?: string
   /** Marca "Conversa nova" (depois de /clear): o que vem antes é da conversa anterior. */
   divider?: boolean
 }
@@ -35,10 +38,10 @@ function join(prev: ChatEntry[], add: ChatEntry[]): ChatEntry[] {
 }
 const cap = (l: ChatEntry[]) => (l.length > MAX_ENTRIES ? l.slice(l.length - MAX_ENTRIES) : l)
 
-const toPend = (m: PendingMsg): Pend => ({ id: m.id, role: 'user', pending: !m.failed, failed: m.failed, at: m.at, blocks: [{ kind: 'text', text: m.text }] })
+const toPend = (m: PendingMsg): Pend => ({ id: m.id, role: 'user', pending: !m.failed, failed: m.failed, error: m.error, at: m.at, blocks: [{ kind: 'text', text: m.text }] })
 const fromPend = (p: Pend): PendingMsg => {
   const b = p.blocks[0]
-  return { id: p.id, text: b && b.kind === 'text' ? b.text : '', at: p.at, failed: p.failed }
+  return { id: p.id, text: b && b.kind === 'text' ? b.text : '', at: p.at, failed: p.failed, ...(p.error ? { error: p.error } : {}) }
 }
 
 /** Tira o embrulho do IPC e diz se o agente simplesmente não existe mais. */
@@ -67,6 +70,7 @@ export function useTranscript(id: string | null, active: boolean) {
   idRef.current = id
   const state = useRef({ offset: 0, session: '' })
   const older = useRef({ offset: 0, loaded: false })
+  const kickRef = useRef<() => void>(() => {})
 
   useEffect(() => {
     realRef.current = []
@@ -88,6 +92,28 @@ export function useTranscript(id: string | null, active: boolean) {
     if (!id || !active) return
     let dead = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    let busy = false
+    let delay = POLL_MS
+    let lastSig = ''
+    const paused = () => {
+      if (document.hidden) return true
+      const status = agentStatusOf(useStore.getState(), id)
+      return status === 'exited' || status === 'hibernated'
+    }
+    const schedule = (ms: number) => {
+      if (dead) return
+      clearTimeout(timer)
+      if (paused()) return
+      timer = setTimeout(() => void tick(), ms)
+    }
+    const kick = () => {
+      if (dead) return
+      delay = POLL_MS
+      if (paused() || busy) return
+      clearTimeout(timer)
+      void tick()
+    }
+    kickRef.current = kick
     const setRealNow = (fn: (p: ChatEntry[]) => ChatEntry[]) => {
       realRef.current = fn(realRef.current)
       setReal(realRef.current)
@@ -105,10 +131,16 @@ export function useTranscript(id: string | null, active: boolean) {
       return out
     }
     const tick = async () => {
+      if (dead || busy || paused()) return
+      busy = true
+      let changed = false
       try {
         const s = state.current
         const r = await window.canvas.transcript.get(id, s.offset, s.session)
         if (dead) return
+        const sig = `${r.found ? 1 : 0}|${r.session}|${r.offset}|${r.working ? 1 : 0}|${r.waiting ? 1 : 0}|${r.waitingTool ?? ''}|${r.question ?? ''}|${(r.options ?? []).join('\u0001')}|${r.model ?? ''}|${r.reset ? 1 : 0}|${r.truncated ? 1 : 0}|${r.olderOffset ?? 0}`
+        changed = sig !== lastSig || r.entries.length > 0 || pendRef.current.length > 0
+        lastSig = sig
         const st = useStore.getState()
         setError('')
         setGone(false)
@@ -165,12 +197,38 @@ export function useTranscript(id: string | null, active: boolean) {
           setError(er.text)
         }
       }
-      if (!dead) timer = setTimeout(tick, POLL_MS)
+      busy = false
+      if (dead) return
+      if (pendRef.current.some((x) => !x.failed && Date.now() - x.at < PENDING_WORKING_MS)) changed = true
+      delay = changed ? POLL_MS : Math.min(POLL_MAX_MS, Math.round(delay * 1.5))
+      schedule(delay)
     }
-    tick()
+    void tick()
+    const onVisible = () => {
+      if (document.hidden) {
+        clearTimeout(timer)
+        return
+      }
+      kick()
+    }
+    const onFocus = () => kick()
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onFocus)
+    let wasPaused = paused()
+    const unsub = useStore.subscribe(() => {
+      const now = paused()
+      if (now === wasPaused) return
+      wasPaused = now
+      if (now) clearTimeout(timer)
+      else kick()
+    })
     return () => {
       dead = true
       clearTimeout(timer)
+      kickRef.current = () => {}
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onFocus)
+      unsub()
     }
   }, [id, active])
 
@@ -204,6 +262,7 @@ export function useTranscript(id: string | null, active: boolean) {
       pendRef.current = [...pendRef.current, { id: pid, role: 'user', pending: true, at: Date.now(), blocks: [{ kind: 'text', text }] }]
       setPending(pendRef.current)
       if (id) useStore.getState().setPendingMsgs(id, pendRef.current.map(fromPend))
+      kickRef.current()
       return pid
     },
     [id]
@@ -213,7 +272,14 @@ export function useTranscript(id: string | null, active: boolean) {
       if (id && idRef.current !== id) {
         // o envio terminou depois de trocar de agente: atualiza só a lista guardada daquele agente
         const st = useStore.getState()
-        st.setPendingMsgs(id, (st.chatPending[id] ?? []).map((m) => (m.id === pid ? { ...m, failed: !!p.failed } : m)))
+        st.setPendingMsgs(
+          id,
+          (st.chatPending[id] ?? []).map((m) =>
+            m.id === pid
+              ? { ...m, failed: !!p.failed, ...(p.error !== undefined ? { error: p.error } : !p.failed ? { error: undefined } : {}) }
+              : m
+          )
+        )
         return
       }
       pendRef.current = pendRef.current.map((x) => (x.id === pid ? { ...x, ...p } : x))
@@ -222,10 +288,10 @@ export function useTranscript(id: string | null, active: boolean) {
     },
     [id]
   )
-  /** O envio falhou: a bolha vira "Não enviada". */
+  /** O envio falhou: a bolha vira "Não enviada" com o motivo real. */
   const markFailed = useCallback(
-    (pid: string) => {
-      patchPending(pid, { failed: true, pending: false })
+    (pid: string, reason?: string) => {
+      patchPending(pid, { failed: true, pending: false, error: reason || undefined })
       if (idRef.current === id) setWorking(false)
       if (id) useStore.getState().setChatWorking(id, false)
     },
@@ -233,9 +299,10 @@ export function useTranscript(id: string | null, active: boolean) {
   )
   const retryPending = useCallback(
     (pid: string) => {
-      patchPending(pid, { failed: false, pending: true, at: Date.now() })
+      patchPending(pid, { failed: false, pending: true, error: undefined, at: Date.now() })
       setWorking(true)
       if (id) useStore.getState().setChatWorking(id, true)
+      kickRef.current()
     },
     [id, patchPending]
   )

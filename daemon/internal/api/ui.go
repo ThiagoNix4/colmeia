@@ -214,18 +214,20 @@ func (s *Server) handleUI(cmd string, a Args) (any, error) {
 		return nil, nil
 	case "pty.send":
 		text, _ := a["text"].(string)
+		w := waker{s.cfg.Term, s}
 		out := []string{}
 		if arr, ok := a["ids"].([]any); ok {
 			for _, v := range arr {
 				x, ok := v.(string)
-				if ok {
-					if info, found := s.cfg.Term.Get(x); found && info.Hibernated {
-						go t.Send(x, text, true) // waker acorda; não trava a conexão
-						out = append(out, x)
-						continue
-					}
+				if !ok {
+					continue
 				}
-				if ok && t.Send(x, text, true) {
+				if info, found := s.cfg.Term.Get(x); found && info.Hibernated {
+					go func(id string) { _ = w.sendErr(id, text, true) }(x) // acorda em segundo plano; não trava a conexão
+					out = append(out, x)
+					continue
+				}
+				if w.sendErr(x, text, true) == nil {
 					out = append(out, x)
 				}
 			}

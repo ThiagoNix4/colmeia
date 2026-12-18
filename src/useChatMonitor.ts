@@ -3,7 +3,7 @@ import { agentStatusOf, useStore, type CardNode } from './store'
 import { cardKind, defaultChatCard, sortChatCards } from './components/chatUtil'
 
 const POLL_MS = 2500
-const POLL_HIDDEN_MS = 10_000
+const POLL_MAX_MS = 10_000
 /** O agente precisa ficar parado por este tempo antes de avisar que terminou. */
 const DONE_AFTER_MS = 5000
 /** Avisos que chegam juntos viram um popup só. */
@@ -30,6 +30,8 @@ const batchTimers: Partial<Record<'done' | 'waiting', ReturnType<typeof setTimeo
 /** Junta os avisos que chegam em sequência: um popup só ("3 agentes terminaram"). */
 function notify(id: string, kind: 'done' | 'waiting') {
   if (document.hasFocus() || typeof Notification === 'undefined') return
+  const card = terminalCards().find((c) => c.id === id)
+  if (!card || !isClaude(card)) return
   batches[kind].add(id)
   if (batchTimers[kind]) return
   batchTimers[kind] = setTimeout(() => {
@@ -43,7 +45,9 @@ function notify(id: string, kind: 'done' | 'waiting') {
 function flush(all: string[], kind: 'done' | 'waiting') {
   if (document.hasFocus()) return
   const st = useStore.getState()
-  const cards = all.map((id) => st.nodes.find((n) => n.id === id)).filter((n): n is CardNode => !!n && n.type === 'terminal')
+  const cards = all
+    .map((id) => st.nodes.find((n) => n.id === id))
+    .filter((n): n is CardNode => !!n && n.type === 'terminal' && isClaude(n))
   if (!cards.length) return
   const one = cards.length === 1 ? cards[0] : null
   const w = one ? st.chatWaiting[one.id] : undefined
@@ -87,17 +91,46 @@ export function useChatMonitor(enabled: boolean) {
     if (!enabled) return
     let dead = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    let busy = false
+    let delay = POLL_MS
     const baseline = new Map<string, number>()
+    const metaSigs = new Map<string, string>()
     const prev = new Map<string, string>()
     const doneTimers = new Map<string, ReturnType<typeof setTimeout>>()
-    let busy = false
+
+    const paused = () => document.hidden
+    const schedule = (ms: number) => {
+      if (dead) return
+      clearTimeout(timer)
+      if (paused()) return
+      timer = setTimeout(() => void tick(), ms)
+    }
+    const kick = () => {
+      if (dead) return
+      delay = POLL_MS
+      if (paused() || busy) return
+      clearTimeout(timer)
+      void tick()
+    }
 
     const tick = async () => {
+      if (dead || busy || paused()) return
       busy = true
+      let changed = false
       try {
         const list = await window.canvas.pty.list()
         if (dead) return
         const st = useStore.getState()
+        const curLive = st.chatLive
+        if (
+          list.length !== Object.keys(curLive).length ||
+          list.some((i) => {
+            const c = curLive[i.id]
+            return !c || c.alive !== i.alive || c.hibernated !== !!i.hibernated
+          })
+        ) {
+          changed = true
+        }
         const live: Record<string, { alive: boolean; hibernated: boolean }> = {}
         for (const i of list) live[i.id] = { alive: i.alive, hibernated: !!i.hibernated }
         st.setChatLive(live)
@@ -105,6 +138,7 @@ export function useChatMonitor(enabled: boolean) {
         // esquece o que sobrou de cards que não existem mais
         const ids = new Set(st.nodes.map((n) => n.id))
         for (const k of [...baseline.keys()]) if (!ids.has(k)) baseline.delete(k)
+        for (const k of [...metaSigs.keys()]) if (!ids.has(k)) metaSigs.delete(k)
         for (const k of [...prev.keys()]) if (!ids.has(k)) prev.delete(k)
         for (const [k, t] of doneTimers) if (!ids.has(k)) (clearTimeout(t), doneTimers.delete(k))
         const sel = selectedChat()
@@ -114,17 +148,25 @@ export function useChatMonitor(enabled: boolean) {
           terminalCards().map(async (c) => {
             const lv = live[c.id]
             if (!isClaude(c) || !lv?.alive || lv.hibernated) {
+              metaSigs.delete(c.id)
               st.setChatWorking(c.id, false)
               st.setChatWaiting(c.id, null)
               return
             }
+            // o card aberto no chat é vigiado pelo useTranscript (mesmo estado no store): não duplica
             if (c.id === sel) {
               baseline.delete(c.id)
+              metaSigs.delete(c.id)
               st.clearUnread(c.id)
               return
             }
             const r = await window.canvas.transcript.get(c.id, 0, undefined, true).catch(() => null)
             if (dead || !r) return
+            const sig = `${r.found ? 1 : 0}|${r.size ?? ''}|${r.working ? 1 : 0}|${r.waiting ? 1 : 0}|${r.waitingTool ?? ''}|${r.question ?? ''}|${(r.options ?? []).join('\u0001')}|${r.waitingMulti ? 1 : 0}|${r.model ?? ''}`
+            if (metaSigs.get(c.id) !== sig) {
+              metaSigs.set(c.id, sig)
+              changed = true
+            }
             st.setChatWorking(c.id, r.working)
             st.setChatWaiting(c.id, r.waiting ? { tool: r.waitingTool ?? '', question: r.question, options: r.options ?? [], multi: r.waitingMulti } : null)
             if (!r.found || r.size == null) return
@@ -133,6 +175,7 @@ export function useChatMonitor(enabled: boolean) {
             else if (r.size > base) {
               const r2 = await window.canvas.transcript.get(c.id, base).catch(() => null)
               if (dead || !r2) return
+              if (r2.entries.length) changed = true
               if (!r2.reset) {
                 const msgs = new Set<string>()
                 for (const e of r2.entries) if (e.role === 'assistant' && e.blocks.some((b) => b.kind === 'text')) msgs.add(e.msgId ?? e.id)
@@ -146,20 +189,34 @@ export function useChatMonitor(enabled: boolean) {
         /* daemon indisponível: tenta de novo */
       }
       busy = false
-      if (!dead) timer = setTimeout(tick, document.hidden ? POLL_HIDDEN_MS : POLL_MS)
+      if (dead) return
+      delay = changed ? POLL_MS : Math.min(POLL_MAX_MS, Math.round(delay * 1.5))
+      schedule(delay)
     }
-    tick()
-    // ao voltar para a janela, atualiza já em vez de esperar o intervalo lento
+    void tick()
+    // ao voltar para a janela ou interagir, atualiza já e volta ao ritmo rápido
     const onVisible = () => {
-      if (document.hidden || busy || dead) return
-      clearTimeout(timer)
-      void tick()
+      if (document.hidden) {
+        clearTimeout(timer)
+        return
+      }
+      kick()
     }
+    const onFocus = () => kick()
     document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onFocus)
 
     // avisos: terminou (trabalhando → parado) ou passou a esperar o usuário
     let refs: unknown[] = []
+    let nodeStatusSig = ''
+    for (const n of useStore.getState().nodes) if (n.type === 'terminal') nodeStatusSig += `${n.id}:${n.data.status};`
     const unsub = useStore.subscribe((s) => {
+      let statusSig = ''
+      for (const n of s.nodes) if (n.type === 'terminal') statusSig += `${n.id}:${n.data.status};`
+      if (statusSig !== nodeStatusSig) {
+        nodeStatusSig = statusSig
+        kick()
+      }
       const now = [s.chatWorking, s.chatWaiting, s.chatLive, s.chatWaking, s.nodes.length]
       if (refs.length === now.length && now.every((x, i) => x === refs[i])) return
       refs = now
@@ -194,6 +251,7 @@ export function useChatMonitor(enabled: boolean) {
       dead = true
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onFocus)
       for (const t of doneTimers.values()) clearTimeout(t)
       unsub()
     }

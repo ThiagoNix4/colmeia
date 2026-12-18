@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ProviderKeyStatus, ProviderModel, ProviderStatus } from '../../electron/types'
 import { INSTALL } from './providerInfo'
-import { AlertTriangle, Check, KeyRound, Loader2, Plug, ProviderIcon, RefreshCw } from './icons'
+import { AlertTriangle, Check, KeyRound, Loader2, Plug, RefreshCw } from './icons'
+import { ProviderIcon } from './ProviderIcon'
+import { toast } from '../toast'
+import { errorText } from '../errors'
+import { askConfirm } from '../confirm'
 
 interface TestRes {
   ok: boolean
@@ -48,8 +52,14 @@ export default function ProvidersPanel() {
   useEffect(() => {
     if (!open) return
     let live = true
-    window.canvas.providers.list().then((r) => live && setProviders(r.providers)).catch(() => {})
-    window.canvas.providers.refresh().then((r) => live && setProviders(r.providers)).catch(() => {})
+    window.canvas.providers
+      .list()
+      .then((r) => live && setProviders(r.providers))
+      .catch((e) => live && toast.erro(`Não consegui carregar os provedores: ${errorText(e)}`))
+    window.canvas.providers
+      .refresh()
+      .then((r) => live && setProviders(r.providers))
+      .catch((e) => live && toast.erro(`Não consegui atualizar os provedores: ${errorText(e)}`))
     return () => {
       live = false
     }
@@ -65,7 +75,7 @@ export default function ProvidersPanel() {
       window.canvas.providers.key
         .status(id)
         .then((st) => setKeys((k) => ({ ...k, [id]: st })))
-        .catch(() => {})
+        .catch((e) => toast.erro(`Não consegui verificar a chave de ${id}: ${errorText(e)}`))
     }
   }, [open])
 
@@ -146,7 +156,14 @@ export default function ProvidersPanel() {
   }
 
   const removeKey = async (id: string) => {
-    if (!window.confirm('Remover a chave de API deste provider?')) return
+    const label = providers?.find((p) => p.id === id)?.label ?? id
+    const ok = await askConfirm({
+      title: 'Remover a chave de API?',
+      body: `A chave salva de ${label} será removida deste computador.`,
+      confirmLabel: 'Remover',
+      danger: true
+    })
+    if (!ok) return
     try {
       await window.canvas.providers.key.rm(id)
       const st = await window.canvas.providers.key.status(id)
@@ -182,14 +199,14 @@ export default function ProvidersPanel() {
 
   return (
     <div className="agents" ref={root}>
-      <button className="icon-btn" onClick={() => setOpen((o) => !o)} title="Provedores">
+      <button className="icon-btn" onClick={() => setOpen((o) => !o)} title="Provedores" aria-label="Provedores" aria-haspopup="dialog" aria-expanded={open}>
         <Plug size={16} />
       </button>
       {open && (
         <div className="pop pv-pop">
           <div className="pv-head">
             <span>Provedores de IA</span>
-            <button className="icon" onClick={() => void refresh()} disabled={checking} title="Verificar de novo">
+            <button className="icon" onClick={() => void refresh()} disabled={checking} title="Verificar de novo" aria-label="Verificar de novo">
               <RefreshCw size={14} className={checking ? 'spin' : ''} />
             </button>
           </div>
@@ -197,12 +214,12 @@ export default function ProvidersPanel() {
           {providers?.map((p) => (
             <div key={p.id} className="pv-provider">
               <div className="pv-provider-row">
-                <ProviderIcon id={p.id} size={22} />
+                <ProviderIcon id={p.id} size={20} />
                 <span className="pv-label">{p.label}</span>
                 {badge(p)}
                 {p.version && <span className="pv-version">{p.version}</span>}
                 <span className="spacer" />
-                <button className="icon" onClick={() => void test(p.id)} disabled={testing === p.id} title="Testar">
+                <button className="icon" onClick={() => void test(p.id)} disabled={testing === p.id} title="Testar" aria-label="Testar">
                   {testing === p.id ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
                 </button>
                 <button className="ghost" onClick={() => void toggleModels(p.id)}>Modelos</button>

@@ -1,15 +1,22 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import type { TranscriptBlock } from '../../electron/types'
-import { STATUS_LABEL, useAgentStatus, useStore, type CardNode } from '../store'
+import { STATUS_LABEL, useAgentStatus, useStore } from '../store'
 import { useTranscript, type ChatEntry } from '../useTranscript'
-import { ChevronDown, Ellipsis, MessagesSquare, Send, SquareTerminal } from './icons'
+import { ChevronDown, ChevronUp, Ellipsis, MessagesSquare, Plus, Search, Send, SquareTerminal, X } from './icons'
 import { AgentAvatar, UserAvatar } from './AgentAvatar'
 import Markdown from './Markdown'
 import ChatSidebar from './ChatSidebar'
 import CardMenu from './CardMenu'
 import RenameInput from './RenameInput'
+import { ProviderIcon } from './ProviderIcon'
+import { HighlightText, countMatches } from './highlight'
+import { loadProviderModels, modelSwitchUnavailableReason, type ModelOption } from './modelSwitch'
+import { isInsideXterm, isMenuOrDialogOpen, shouldIgnoreShortcut } from '../keyGuards'
 import { renameCard, requestDelete, restartCard } from '../cardActions'
-import { CLAUDE_MODELS, KIND_LABEL, cardKind, defaultChatCard, modelName, sortChatCards, toolLabel } from './chatUtil'
+import { CLAUDE_MODELS, KIND_LABEL, cardKind, defaultChatCard, modelName, sortChatCards, toolLabel, type ChatCard } from './chatUtil'
+import { toast } from '../toast'
+import { errorText } from '../errors'
 
 type ToolUse = Extract<TranscriptBlock, { kind: 'tool_use' }>
 type ToolResult = Extract<TranscriptBlock, { kind: 'tool_result' }>
@@ -22,7 +29,7 @@ const PASTE_RE = /@(\S*colmeia-paste[\\/]\d+\.png)/g
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 type Item =
-  | { kind: 'msg'; key: string; eid: string; role: 'user' | 'assistant'; text: string; pending?: boolean; failed?: boolean; ts?: string }
+  | { kind: 'msg'; key: string; eid: string; role: 'user' | 'assistant'; text: string; pending?: boolean; failed?: boolean; error?: string; ts?: string }
   | { kind: 'divider'; key: string }
   | { kind: 'tools'; key: string; tools: Tool[] }
 
@@ -39,7 +46,7 @@ function toItems(entries: ChatEntry[]): Item[] {
     e.blocks.forEach((b, i) => {
       const key = `${e.id}:${i}`
       if (b.kind === 'text') {
-        items.push({ kind: 'msg', key, eid: e.id, role: e.role, text: b.text, pending: e.pending, failed: e.failed, ts: e.ts })
+        items.push({ kind: 'msg', key, eid: e.id, role: e.role, text: b.text, pending: e.pending, failed: e.failed, error: e.error, ts: e.ts })
       } else if (b.kind === 'tool_use') {
         const tool = { use: b, result: b.toolUseId ? results.get(b.toolUseId) : undefined }
         const last = items[items.length - 1]
@@ -143,15 +150,40 @@ function Empty({ title, text, children }: { title: string; text: string; childre
 }
 
 export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: string) => void }) {
-  const nodes = useStore((s) => s.nodes)
   const presets = useStore((s) => s.presets)
   const chatCard = useStore((s) => s.chatCard)
-  const cards = useMemo(() => sortChatCards(nodes.filter((n): n is CardNode => n.type === 'terminal')), [nodes])
+  // só os campos exibidos no chat: arrastar/redimensionar card no canvas não re-renderiza a conversa
+  const flatCards = useStore(
+    useShallow((s) => {
+      const out: string[] = []
+      for (const n of s.nodes) {
+        if (n.type !== 'terminal') continue
+        out.push(n.id, n.data.title, n.data.preset, n.data.cwd ?? '', n.data.model ?? '')
+      }
+      return out
+    })
+  )
+  const cards = useMemo(() => {
+    const list: ChatCard[] = []
+    for (let i = 0; i + 4 < flatCards.length; i += 5) {
+      list.push({
+        id: flatCards[i],
+        data: {
+          title: flatCards[i + 1],
+          preset: flatCards[i + 2],
+          cwd: flatCards[i + 3],
+          ...(flatCards[i + 4] ? { model: flatCards[i + 4] } : {})
+        }
+      })
+    }
+    return sortChatCards(list)
+  }, [flatCards])
   const current = cards.find((c) => c.id === chatCard) ?? defaultChatCard(cards, presets)
   const id = current?.id ?? ''
   const preset = presets.find((p) => p.id === current?.data.preset)
   const kind = current ? cardKind(preset, current.data.preset) : 'shell'
   const isClaude = kind === 'claude'
+  const providerId = preset?.tool && preset.tool !== 'custom' ? preset.tool : kind === 'other' ? current?.data.preset ?? '' : kind
   const { entries, found, loaded, error, model, addPending, markFailed, retryPending, hasOlder, loadingOlder, loadOlder } = useTranscript(isClaude ? id : null, true)
   const items = useMemo(() => toItems(entries), [entries])
   const status = useAgentStatus(id)
@@ -162,8 +194,17 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
   const [menu, setMenu] = useState<{ id: string; x: number; y: number; where: 'sidebar' | 'header' } | null>(null)
   // só um campo de renomear existe por vez: na linha da sidebar OU no cabeçalho
   const [renaming, setRenaming] = useState<{ id: string; where: 'sidebar' | 'header' } | null>(null)
-  const [toast, setToast] = useState('')
+  const [notice, setNotice] = useState('')
+  const [termText, setTermText] = useState('')
+  const [termNotice, setTermNotice] = useState('')
+  const [chatModels, setChatModels] = useState<ModelOption[]>([])
+  const [chatModelsLoading, setChatModelsLoading] = useState(false)
+  const [findOpen, setFindOpen] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
+  const [findIdx, setFindIdx] = useState(0)
+  const findInput = useRef<HTMLInputElement>(null)
   const awaitNew = useRef<Set<string> | null>(null)
+  const awaitNewTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   // escolha do usuário por card, válida até uma resposta nova informar o modelo
   const [picked, setPicked] = useState<Record<string, { id: string; base: string }>>({})
   const scroller = useRef<HTMLDivElement>(null)
@@ -172,6 +213,9 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
   const anchor = useRef<{ h: number; t: number } | null>(null)
   const [atBottom, setAtBottom] = useState(true)
   const [dropping, setDropping] = useState(false)
+  const selectCard = useCallback((cid: string) => useStore.getState().set({ chatCard: cid }), [])
+  const openSidebarMenu = useCallback((cid: string, x: number, y: number) => setMenu({ id: cid, x, y, where: 'sidebar' }), [])
+  const closeMenu = useCallback(() => setMenu(null), [])
   // miniaturas das imagens coladas nesta sessão (caminho -> url temporária)
   const thumbs = useRef<Map<string, string>>(new Map())
   useEffect(() => {
@@ -182,9 +226,93 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
     }
   }, [])
 
+  // modelos dos outros provedores (lista do daemon; troca só disponível para Claude)
+  useEffect(() => {
+    if (!id || isClaude || kind === 'shell' || kind === 'other') {
+      setChatModels([])
+      setChatModelsLoading(false)
+      return
+    }
+    let live = true
+    setChatModelsLoading(true)
+    loadProviderModels(kind)
+      .then((list) => {
+        if (!live) return
+        setChatModels(list)
+        setChatModelsLoading(false)
+      })
+      .catch(() => {
+        if (!live) return
+        setChatModels([])
+        setChatModelsLoading(false)
+      })
+    return () => {
+      live = false
+    }
+  }, [id, isClaude, kind])
+
+  // busca na conversa (Ctrl+F): contador, Enter/Shift+Enter, Esc e destaque
+  const find = findQuery.trim()
+  const searchInfo = useMemo(() => {
+    const bases = new Map<string, number>()
+    const counts = new Map<string, number>()
+    let total = 0
+    if (find) {
+      for (const it of items) {
+        if (it.kind !== 'msg') continue
+        const c = countMatches(it.text, find)
+        bases.set(it.key, total)
+        counts.set(it.key, c)
+        total += c
+      }
+    }
+    return { total, bases, counts }
+  }, [items, find])
+  const activeMatch = searchInfo.total ? ((findIdx % searchInfo.total) + searchInfo.total) % searchInfo.total : 0
+  const closeFind = useCallback(() => {
+    setFindOpen(false)
+    setFindQuery('')
+    setFindIdx(0)
+  }, [])
+  const stepFind = (dir: number) => {
+    if (!searchInfo.total) return
+    setFindIdx((activeMatch + dir + searchInfo.total) % searchInfo.total)
+  }
+  useEffect(() => {
+    if (findOpen) {
+      findInput.current?.focus()
+      findInput.current?.select()
+    }
+  }, [findOpen])
+  useEffect(() => {
+    if (searchInfo.total && findIdx >= searchInfo.total) setFindIdx(0)
+  }, [searchInfo.total, findIdx])
+  useEffect(() => {
+    if (!findOpen || !find) return
+    scroller.current?.querySelector('.chat-hit-cur')?.scrollIntoView({ block: 'center' })
+  }, [findOpen, find, activeMatch, items])
+
+  // Ctrl+F dentro do chat abre a busca da conversa
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return
+      if (e.key.toLowerCase() !== 'f') return
+      if (isMenuOrDialogOpen() || isInsideXterm(e.target)) return
+      e.preventDefault()
+      e.stopPropagation()
+      setFindOpen(true)
+      requestAnimationFrame(() => {
+        findInput.current?.focus()
+        findInput.current?.select()
+      })
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [])
+
   const say = useCallback((m: string) => {
-    setToast(m)
-    window.setTimeout(() => setToast((t) => (t === m ? '' : t)), 3500)
+    setNotice(m)
+    window.setTimeout(() => setNotice((t) => (t === m ? '' : t)), 3500)
   }, [])
 
   const onScroll = () => {
@@ -205,6 +333,11 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
   useEffect(() => {
     stick.current = true
     if (id) useStore.getState().clearUnread(id)
+  }, [id])
+  // mensagem ao terminal de não-Claude é por card
+  useEffect(() => {
+    setTermText('')
+    setTermNotice('')
   }, [id])
   // novas mensagens: acompanha o fim, a menos que o usuário tenha subido (ou tenha carregado mensagens antigas)
   useLayoutEffect(() => {
@@ -227,16 +360,31 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
     }
   }
 
-  // depois de "Novo agente": abre o card que aparecer
+  // depois de "Novo agente": abre o card que aparecer (ou expira em 30 s)
   useEffect(() => {
     const seen = awaitNew.current
     if (!seen) return
     const fresh = cards.find((c) => !seen.has(c.id))
     if (fresh) {
       awaitNew.current = null
+      clearTimeout(awaitNewTimer.current)
       useStore.getState().set({ chatCard: fresh.id })
     }
   }, [cards])
+  // menu de novo agente fechado sem criar: não deixa o awaitNew armado
+  useEffect(() => {
+    const onClosed = (e: Event) => {
+      const detail = (e as CustomEvent<{ launched?: boolean }>).detail
+      if (detail?.launched) return
+      awaitNew.current = null
+      clearTimeout(awaitNewTimer.current)
+    }
+    window.addEventListener('colmeia:agents-closed', onClosed)
+    return () => {
+      window.removeEventListener('colmeia:agents-closed', onClosed)
+      clearTimeout(awaitNewTimer.current)
+    }
+  }, [])
 
   const finishRename = (cid: string, value: string | null) => {
     setRenaming((r) => (r?.id === cid ? null : r))
@@ -248,15 +396,14 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
   useEffect(() => {
     if (!id) return
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
+      if (shouldIgnoreShortcut(e)) return
       if (e.key === 'F2') {
         e.preventDefault()
         setRenaming({ id, where: 'header' })
       } else if (e.key === 'Delete') {
         e.preventDefault()
         e.stopPropagation() // o canvas (escondido) não deve tratar o Delete
-        requestDelete(id)
+        void requestDelete(id)
       }
     }
     window.addEventListener('keydown', onKey, true)
@@ -287,12 +434,13 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
   const canSend = !!current && !composerOff && text.trim().length > 0
 
   /** Manda ao agente e confere o retorno do daemon (lista dos ids que receberam). */
-  const deliver = async (t: string): Promise<boolean> => {
+  const deliver = async (t: string): Promise<{ ok: boolean; error?: string }> => {
     try {
       const sent = await window.canvas.pty.send([id], t)
-      return Array.isArray(sent) && sent.includes(id)
-    } catch {
-      return false
+      if (Array.isArray(sent) && sent.includes(id)) return { ok: true }
+      return { ok: false, error: 'o agente não está disponível' }
+    } catch (err) {
+      return { ok: false, error: errorText(err) }
     }
   }
   const sendText = async (t: string, retryId?: string) => {
@@ -311,15 +459,18 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
         pid = retryId
       } else pid = addPending(t)
     }
-    const ok = await deliver(t)
-    if (!ok) {
+    const res = await deliver(t)
+    if (!res.ok) {
+      const reason = res.error || 'falha desconhecida'
       useStore.getState().setWaking(id, false)
-      if (pid) markFailed(pid)
-      else {
+      if (pid) {
+        markFailed(pid, reason)
+        toast.erro(`Não consegui enviar a mensagem: ${reason}`)
+      } else {
         // o comando não saiu: devolve o texto ao campo para não perder
         const st = useStore.getState()
         if (!st.chatDrafts[id]) st.setDraft(id, t)
-        say('Não consegui enviar o comando. Tente de novo.')
+        toast.erro(`Não consegui enviar o comando: ${reason}`)
       }
     }
   }
@@ -331,6 +482,24 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
     void sendText(t)
   }
   const retry = (eid: string, t: string) => void sendText(t, eid)
+
+  /** Envia ao terminal do card não-Claude (mesmo caminho da BroadcastBar). */
+  const sendTerminal = async () => {
+    const t = termText.trim()
+    if (!t || !id || exited) return
+    try {
+      const sent = await window.canvas.pty.send([id], t)
+      if (!Array.isArray(sent) || !sent.includes(id)) {
+        toast.erro('Não consegui enviar a mensagem: o agente não está disponível.')
+        return
+      }
+      setTermText('')
+      setTermNotice('Mensagem enviada ao terminal')
+      window.setTimeout(() => setTermNotice((m) => (m === 'Mensagem enviada ao terminal' ? '' : m)), 3000)
+    } catch (err) {
+      toast.erro(`Não consegui enviar a mensagem: ${errorText(err)}`)
+    }
+  }
 
   const stop = () => {
     if (id) window.canvas.pty.write(id, '\x1b') // Esc interrompe o Claude
@@ -355,8 +524,8 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
       const path = await window.canvas.app.savePastedImage(await blob.arrayBuffer())
       thumbs.current.set(path, URL.createObjectURL(blob))
       addRef(`@${path}`)
-    } catch {
-      say('Não consegui anexar a imagem.')
+    } catch (err) {
+      toast.erro(`Não consegui anexar a imagem: ${errorText(err)}`)
     }
   }
   const onPaste = (e: React.ClipboardEvent) => {
@@ -381,9 +550,10 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
     if (!m || !isClaude) return
     setPicked((x) => ({ ...x, [id]: { id: m, base: model } }))
     if (hibernated) useStore.getState().setWaking(id, true)
-    if (!(await deliver(`/model ${m}`))) {
+    const res = await deliver(`/model ${m}`)
+    if (!res.ok) {
       useStore.getState().setWaking(id, false)
-      say('Não consegui trocar o modelo agora.')
+      toast.erro(`Não consegui trocar o modelo: ${res.error || 'falha desconhecida'}`)
     }
   }
 
@@ -401,31 +571,46 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
   // a escolha vale enquanto o modelo informado não mudar desde o momento do clique
   const selectedModel = pick && pick.base === model ? pick.id : fromModel ?? (model ? model : pick?.id ?? presetModel ?? 'default')
   const unknownModel = !!selectedModel && !CLAUDE_MODELS.some((m) => m.id === selectedModel)
+  const currentModel = current?.data.model ?? preset?.model ?? ''
+  const nonClaudeModels = chatModels.length ? chatModels : currentModel ? [{ id: currentModel, name: currentModel }] : []
+  const nonClaudeValue = currentModel || nonClaudeModels[0]?.id || ''
+  const modelBusy = working || waiting || waking
+  const modelDisabled = !isClaude || exited || modelBusy
+  const modelTitle = !isClaude
+    ? modelSwitchUnavailableReason(kind)
+    : modelBusy
+      ? 'Espere o agente terminar para trocar o modelo'
+      : 'Trocar o modelo deste agente'
 
   const showConversation = isClaude && (found || entries.length > 0)
-  const modelBusy = working || waiting || waking
   const st = status === 'alive' ? 'idle' : status
+  const newAgent = () => {
+    awaitNew.current = new Set(cards.map((c) => c.id))
+    clearTimeout(awaitNewTimer.current)
+    awaitNewTimer.current = setTimeout(() => {
+      awaitNew.current = null
+    }, 30_000)
+    window.dispatchEvent(new CustomEvent('colmeia:open-agents'))
+  }
 
   return (
     <div className="chat">
       <ChatSidebar
         cards={cards}
         selected={id}
-        onSelect={(c) => useStore.getState().set({ chatCard: c })}
-        onMenu={(cid, x, y) => setMenu({ id: cid, x, y, where: 'sidebar' })}
+        onSelect={selectCard}
+        onMenu={openSidebarMenu}
         renamingId={renaming?.where === 'sidebar' ? renaming.id : null}
+        menuId={menu?.where === 'sidebar' ? menu.id : null}
         onRenameDone={finishRename}
-        onNew={() => {
-          awaitNew.current = new Set(cards.map((c) => c.id))
-          window.dispatchEvent(new CustomEvent('colmeia:open-agents'))
-        }}
+        onNew={newAgent}
       />
       {menu && (
         <CardMenu
           id={menu.id}
           x={menu.x}
           y={menu.y}
-          onClose={() => setMenu(null)}
+          onClose={closeMenu}
           onRename={() => startRename(menu.id, menu.where)}
           onOpenCanvas={() => onOpenTerminal(menu.id)}
         />
@@ -463,28 +648,42 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
               <span className="spacer" />
               <select
                 className="chat-model"
-                value={selectedModel}
-                disabled={!isClaude || exited || modelBusy}
+                value={isClaude ? selectedModel : nonClaudeValue}
+                disabled={modelDisabled}
                 aria-label="Modelo do agente"
-                title={
-                  !isClaude
-                    ? 'Troca de modelo só para Claude Code por enquanto'
-                    : modelBusy
-                      ? 'Espere o agente terminar para trocar o modelo'
-                      : 'Trocar o modelo deste agente'
-                }
+                title={modelTitle}
                 onChange={(e) => void changeModel(e.target.value)}
               >
-                {unknownModel && (
-                  <option value={selectedModel} disabled>
-                    {selectedModel}
-                  </option>
+                {isClaude ? (
+                  <>
+                    {unknownModel && (
+                      <option value={selectedModel} disabled>
+                        {selectedModel}
+                      </option>
+                    )}
+                    {CLAUDE_MODELS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </>
+                ) : (
+                  <>
+                    {chatModelsLoading && <option value={nonClaudeValue}>{nonClaudeValue || 'Carregando…'}</option>}
+                    {!chatModelsLoading && nonClaudeModels.length === 0 && (
+                      <option value={nonClaudeValue}>{nonClaudeValue || 'Padrão do agente'}</option>
+                    )}
+                    {!chatModelsLoading &&
+                      nonClaudeModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                        </option>
+                      ))}
+                    {!chatModelsLoading && nonClaudeValue && !nonClaudeModels.some((m) => m.id === nonClaudeValue) && (
+                      <option value={nonClaudeValue}>{nonClaudeValue}</option>
+                    )}
+                  </>
                 )}
-                {CLAUDE_MODELS.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
               </select>
               <button className="chat-open-term" onClick={() => onOpenTerminal(id)} title="Voltar ao canvas e focar este card (Ctrl+1)">
                 <SquareTerminal size={15} />
@@ -494,6 +693,8 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
                 className="icon chat-head-more"
                 title="Mais ações"
                 aria-label="Mais ações"
+                aria-haspopup="menu"
+                aria-expanded={menu?.id === id && menu.where === 'header'}
                 onClick={(e) => {
                   const r = e.currentTarget.getBoundingClientRect()
                   setMenu({ id, x: r.right - 190, y: r.bottom + 6, where: 'header' })
@@ -503,14 +704,93 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
               </button>
             </header>
 
+            {findOpen && (
+              <div className="chat-find" role="search" aria-label="Buscar na conversa">
+                <Search size={14} />
+                <input
+                  ref={findInput}
+                  className="chat-find-input"
+                  value={findQuery}
+                  placeholder="Buscar na conversa…"
+                  aria-label="Buscar na conversa"
+                  onChange={(e) => {
+                    setFindQuery(e.target.value)
+                    setFindIdx(0)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      stepFind(e.shiftKey ? -1 : 1)
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      closeFind()
+                    }
+                  }}
+                />
+                <span className="chat-find-count" aria-live="polite">
+                  {searchInfo.total ? `${activeMatch + 1}/${searchInfo.total}` : '0/0'}
+                </span>
+                <button className="icon" onClick={() => stepFind(-1)} disabled={!searchInfo.total} title="Anterior (Shift+Enter)" aria-label="Resultado anterior">
+                  <ChevronUp size={14} />
+                </button>
+                <button className="icon" onClick={() => stepFind(1)} disabled={!searchInfo.total} title="Próximo (Enter)" aria-label="Próximo resultado">
+                  <ChevronDown size={14} />
+                </button>
+                <button className="icon" onClick={closeFind} title="Fechar busca (Esc)" aria-label="Fechar busca">
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+
             <div className="chat-scroll" ref={scroller} onScroll={onScroll}>
               <div className="chat-col" role="log" aria-live="polite" aria-relevant="additions" aria-label={`Conversa com ${current.data.title}`}>
                 {!isClaude && (
-                  <Empty title="Chat indisponível para este agente" text="Para ver a conversa deste agente, abra no canvas.">
-                    <button className="primary chat-big" onClick={() => onOpenTerminal(id)}>
-                      <SquareTerminal size={17} /> Ver no canvas
-                    </button>
-                  </Empty>
+                  <div className="chat-empty chat-terminal-empty">
+                    <div className="chat-empty-icon chat-empty-provider">
+                      <ProviderIcon id={providerId} size={34} />
+                    </div>
+                    <h3>Conversa no terminal</h3>
+                    <p>
+                      O chat completo só funciona com agentes Claude Code. Para {KIND_LABEL[kind]}, use o terminal do card ou mande uma mensagem direta abaixo.
+                    </p>
+                    <div className="chat-terminal-actions">
+                      <button className="primary chat-big" onClick={() => onOpenTerminal(id)}>
+                        <SquareTerminal size={17} /> Ver no canvas
+                      </button>
+                    </div>
+                    <form
+                      className="chat-terminal-form"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        void sendTerminal()
+                      }}
+                    >
+                      <textarea
+                        className="chat-terminal-input"
+                        rows={2}
+                        value={termText}
+                        disabled={exited}
+                        placeholder={exited ? 'Este agente foi encerrado' : `Mensagem para ${current.data.title} (vai para o terminal)…`}
+                        aria-label={`Mensagem para o terminal de ${current.data.title}`}
+                        onChange={(e) => setTermText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                            e.preventDefault()
+                            void sendTerminal()
+                          }
+                        }}
+                      />
+                      <button type="submit" className="primary chat-terminal-send" disabled={exited || !termText.trim()}>
+                        <Send size={15} /> Enviar mensagem
+                      </button>
+                    </form>
+                    {termNotice && (
+                      <p className="chat-terminal-notice" role="status">
+                        {termNotice}
+                      </p>
+                    )}
+                  </div>
                 )}
                 {isClaude && !loaded && <div className="chat-loading">Carregando conversa…</div>}
                 {isClaude && loaded && !showConversation && (
@@ -537,17 +817,24 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
                       const prev = items[idx - 1]
                       const first = !(prev && prev.kind === 'msg' && prev.role === it.role)
                       const time = hhmm(it.ts)
+                      const msgSearch = find ? { query: find, base: searchInfo.bases.get(it.key) ?? 0, active: activeMatch } : undefined
                       return (
                         <div key={it.key} className={`chat-msg ${it.role} ${first ? 'first' : 'cont'}${it.pending ? ' pending' : ''}${it.failed ? ' failed' : ''}`}>
                           <div className="chat-av">
                             {first && (it.role === 'user' ? <UserAvatar /> : <AgentAvatar preset={preset} presetId={current.data.preset} />)}
                           </div>
                           <div className="chat-bubble">
-                            {it.role === 'user' ? <div className="chat-plain">{it.text}</div> : <Markdown text={it.text} />}
+                            {it.role === 'user' ? (
+                              <div className="chat-plain">
+                                <HighlightText text={it.text} search={msgSearch} />
+                              </div>
+                            ) : (
+                              <Markdown text={it.text} search={msgSearch} />
+                            )}
                             {time && <time className="chat-time">{time}</time>}
                             {it.failed && (
                               <div className="chat-failed">
-                                <span>Não enviada</span>
+                                <span title={it.error}>{it.error ? `Não enviada: ${it.error}` : 'Não enviada'}</span>
                                 <button onClick={() => retry(it.eid, it.text)}>Tentar de novo</button>
                               </div>
                             )}
@@ -576,10 +863,11 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
               )}
             </div>
 
+            {(isClaude || exited) && (
             <footer className="chat-input">
-              {toast && (
+              {notice && (
                 <div className="chat-toast" role="status">
-                  {toast}
+                  {notice}
                 </div>
               )}
               {exited && (
@@ -588,7 +876,7 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
                   <button className="primary" onClick={() => void restartCard(id)}>
                     Reiniciar
                   </button>
-                  <button onClick={() => requestDelete(id)}>Excluir</button>
+                  <button onClick={() => void requestDelete(id)}>Excluir</button>
                 </div>
               )}
               {waiting && (
@@ -623,7 +911,7 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
                   </div>
                 </div>
               )}
-              {attached.length > 0 && (
+              {attached.length > 0 && isClaude && (
                 <div className="chat-attach">
                   {attached.map((p) => (
                     <span key={p} className="chat-attach-chip" title={p}>
@@ -636,54 +924,61 @@ export default function ChatView({ onOpenTerminal }: { onOpenTerminal: (id: stri
                   ))}
                 </div>
               )}
-              <div className="chat-composer">
-                <textarea
-                  ref={taRef}
-                  rows={1}
-                  value={text}
-                  disabled={composerOff}
-                  aria-label={`Mensagem para ${current.data.title}`}
-                  placeholder={
-                    !isClaude
-                      ? 'O chat só funciona com agentes Claude Code'
-                      : exited
-                        ? 'Este agente foi encerrado'
-                        : waitLock
-                          ? multi
-                            ? 'Responda no canvas'
-                            : 'Responda usando os botões acima'
-                          : waiting
-                            ? 'Escreva aqui para responder…'
-                          : `Mensagem para ${current.data.title}…`
-                  }
-                  onChange={(e) => setText(e.target.value)}
-                  onPaste={onPaste}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault()
-                      if (!composerOff) send()
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault()
-                      if (working) stop()
-                      else e.currentTarget.blur()
-                    }
-                  }}
-                />
-                <button className="send-btn" disabled={!canSend} onClick={send} title="Enviar (Enter)" aria-label="Enviar mensagem">
-                  <Send size={15} />
-                </button>
-              </div>
-              <div className="chat-hint">
-                {hibernated
-                  ? 'Este agente está dormindo; ao enviar ele acorda (leva alguns segundos).'
-                  : waking
-                    ? 'Acordando o agente… a mensagem vai ser entregue assim que ele estiver pronto.'
-                    : `Enter envia · Shift+Enter quebra a linha${working ? ' · Esc para o agente' : ''}`}
-              </div>
+              {isClaude && (
+                <>
+                  <div className="chat-composer">
+                    <textarea
+                      ref={taRef}
+                      rows={1}
+                      value={text}
+                      disabled={composerOff}
+                      aria-label={`Mensagem para ${current.data.title}`}
+                      placeholder={
+                        exited
+                          ? 'Este agente foi encerrado'
+                          : waitLock
+                            ? multi
+                              ? 'Responda no canvas'
+                              : 'Responda usando os botões acima'
+                            : waiting
+                              ? 'Escreva aqui para responder…'
+                              : `Mensagem para ${current.data.title}…`
+                      }
+                      onChange={(e) => setText(e.target.value)}
+                      onPaste={onPaste}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                          e.preventDefault()
+                          if (!composerOff) send()
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault()
+                          if (working) stop()
+                          else e.currentTarget.blur()
+                        }
+                      }}
+                    />
+                    <button className="send-btn" disabled={!canSend} onClick={send} title="Enviar (Enter)" aria-label="Enviar mensagem">
+                      <Send size={15} />
+                    </button>
+                  </div>
+                  <div className="chat-hint">
+                    {hibernated
+                      ? 'Este agente está dormindo; ao enviar ele acorda (leva alguns segundos).'
+                      : waking
+                        ? 'Acordando o agente… a mensagem vai ser entregue assim que ele estiver pronto.'
+                        : `Enter envia · Shift+Enter quebra a linha${working ? ' · Esc para o agente' : ''}`}
+                  </div>
+                </>
+              )}
             </footer>
+            )}
           </>
         ) : (
-          <Empty title="Nenhum agente" text="Crie um Gerente pelo menu Agentes para conversar com ele aqui." />
+          <Empty title="Nenhum agente" text='Crie um agente pelo botão "Novo agente" para conversar com ele aqui.'>
+            <button className="primary chat-big" onClick={newAgent}>
+              <Plus size={17} /> Novo agente
+            </button>
+          </Empty>
         )}
       </section>
     </div>

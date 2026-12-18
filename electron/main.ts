@@ -60,7 +60,8 @@ function createWindow() {
       ? { titleBarStyle: 'hiddenInset' as const }
       : {
           titleBarStyle: 'hidden' as const,
-          titleBarOverlay: { color: '#161a22', symbolColor: '#8b93a7', height: 44 }
+          // mesma cor da toolbar; altura 43 deixa a linha inferior de 1 px contínua sob os botões nativos
+          titleBarOverlay: { color: '#161a22', symbolColor: '#8b93a7', height: 43 }
         }),
     webPreferences: {
       preload: path.join(__dirname, '../preload/preload.cjs'),

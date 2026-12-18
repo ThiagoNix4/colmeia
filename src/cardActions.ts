@@ -1,4 +1,5 @@
 import { useStore } from './store'
+import { askConfirm } from './confirm'
 
 // Ações de card compartilhadas entre o canvas (menu do botão direito, cabeçalho) e o Modo Chat.
 // O card montado (TerminalNode/NoteNode) registra os próprios handlers (renomear inline, reiniciar com
@@ -51,11 +52,23 @@ export function deleteCard(id: string) {
   st.removeCard(id)
 }
 
-/** Pede confirmação (diálogo do app, ConfirmHost) e exclui o agente se o usuário aceitar. */
-export function requestDelete(id: string) {
-  const n = useStore.getState().nodes.find((x) => x.id === id)
+/** Pede confirmação (diálogo do app) e exclui o agente se o usuário aceitar. */
+export async function requestDelete(id: string) {
+  const st = useStore.getState()
+  const n = st.nodes.find((x) => x.id === id)
   if (!n) return
-  useStore.getState().set({ deleteAsk: { id, title: n.data.title } })
+  const running =
+    n.type === 'terminal' &&
+    (n.data.status === 'running' || n.data.status === 'starting' || !!st.chatLive[id]?.alive)
+  const ok = await askConfirm({
+    title: `Excluir "${n.data.title}"?`,
+    body: running
+      ? 'O agente está rodando e o terminal dele será encerrado. Isso não pode ser desfeito.'
+      : 'O agente e o terminal dele serão fechados. Isso não pode ser desfeito.',
+    confirmLabel: 'Excluir',
+    danger: true
+  })
+  if (ok) confirmedDelete(id)
 }
 
 export function confirmedDelete(id: string) {

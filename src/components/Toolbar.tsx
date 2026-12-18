@@ -1,11 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
 import Logo from './Logo'
 import AgentsMenu from './AgentsMenu'
 import ProvidersPanel from './ProvidersPanel'
 import UsageMeter from './UsageMeter'
 import MemMeter from './MemMeter'
-import { Check, ChevronDown, Folder, LayoutGrid, Moon, Pencil, Plus, Settings2, SquareTerminal, StickyNote, Trash2 } from './icons'
+import { Check, ChevronDown, Folder, Keyboard, LayoutGrid, Moon, Pencil, Plus, Settings2, SquareTerminal, StickyNote, Trash2, Type } from './icons'
+import { askConfirm } from '../confirm'
+import { toast } from '../toast'
+import { errorText } from '../errors'
+import { MAX_FONT_SIZE, MIN_FONT_SIZE, setTermFontSize, setTermWebgl, useTermSettings } from '../terminalSettings'
 
 interface Props {
   onNewCard: (presetId: string) => void
@@ -14,6 +18,7 @@ interface Props {
   onCreateWorkspace: (name: string) => void
   onRenameWorkspace: (from: string, to: string) => Promise<void>
   onDeleteWorkspace: (name: string) => Promise<void>
+  onShowShortcuts: () => void
 }
 
 const sanitize = (raw: string) => raw.trim().replace(/[^\w.-]+/g, '_')
@@ -45,7 +50,11 @@ function WorkspaceMenu({ onSwitch, onCreate, onRename, onDelete }: {
 
   useEffect(() => {
     let alive = true
-    window.canvas.ws.policy(workspace).then((p) => alive && setPolicy(p)).catch(() => {})
+    window.canvas.ws.policy(workspace)
+      .then((p) => alive && setPolicy(p))
+      .catch((e) => {
+        if (alive) toast.erro(`Não consegui carregar a política de modelos: ${errorText(e)}`)
+      })
     return () => {
       alive = false
     }
@@ -68,20 +77,32 @@ function WorkspaceMenu({ onSwitch, onCreate, onRename, onDelete }: {
   }, [open])
 
   const changePolicy = (v: string) => {
+    const prev = policy
     setPolicy(v)
     const ws = workspace
-    window.canvas.ws.policy(ws, v).then((p) => useStore.getState().workspace === ws && setPolicy(p)).catch(() => {})
+    window.canvas.ws.policy(ws, v)
+      .then((p) => useStore.getState().workspace === ws && setPolicy(p))
+      .catch((e) => {
+        if (useStore.getState().workspace === ws) setPolicy(prev)
+        toast.erro(`Não consegui salvar a política de modelos: ${errorText(e)}`)
+      })
   }
 
-  const switchTo = (name: string) => {
+  const switchTo = async (name: string) => {
     if (name === workspace) {
       setOpen(false)
       return
     }
-    if (count === 0 || window.confirm('Trocar de espaço de trabalho desconecta os terminais deste (sessões persistentes continuam em segundo plano). Continuar?')) {
-      setOpen(false)
-      onSwitch(name)
+    if (count > 0) {
+      const ok = await askConfirm({
+        title: 'Trocar de espaço de trabalho?',
+        body: 'Trocar desconecta os terminais deste espaço. As sessões persistentes continuam em segundo plano.',
+        confirmLabel: 'Trocar'
+      })
+      if (!ok) return
     }
+    setOpen(false)
+    onSwitch(name)
   }
 
   const openMode = (next: 'create' | 'rename') => {
@@ -113,23 +134,29 @@ function WorkspaceMenu({ onSwitch, onCreate, onRename, onDelete }: {
     try {
       await onRename(workspace, name)
     } catch (err) {
-      window.alert(String(err instanceof Error ? err.message : err))
+      toast.erro(`Não consegui renomear o espaço de trabalho: ${errorText(err)}`)
     }
   }
 
   const deleteWorkspace = async () => {
-    if (!window.confirm(`Excluir o espaço de trabalho "${workspace}"? Os terminais dele serão encerrados e os cards salvos perdidos (arquivos .md das notas ficam no vault).`)) return
+    const ok = await askConfirm({
+      title: `Excluir o espaço de trabalho "${workspace}"?`,
+      body: 'Os terminais dele serão encerrados e os cards salvos serão perdidos. Os arquivos .md das notas ficam no vault.',
+      confirmLabel: 'Excluir',
+      danger: true
+    })
+    if (!ok) return
     setOpen(false)
     try {
       await onDelete(workspace)
     } catch (err) {
-      window.alert(String(err instanceof Error ? err.message : err))
+      toast.erro(`Não consegui excluir o espaço de trabalho: ${errorText(err)}`)
     }
   }
 
   return (
     <div className="agents ws-menu" ref={root}>
-      <button className="ws-pill" onClick={() => setOpen((o) => !o)} title="Espaço de trabalho">
+      <button className="ws-pill" onClick={() => setOpen((o) => !o)} title="Espaço de trabalho" aria-haspopup="menu" aria-expanded={open}>
         <LayoutGrid size={16} />
         <span className="ws-pill-name">{workspace}</span>
         <ChevronDown size={14} />
@@ -138,7 +165,7 @@ function WorkspaceMenu({ onSwitch, onCreate, onRename, onDelete }: {
         <div className="pop ws-pop">
           <div className="ws-list">
             {workspaces.map((w) => (
-              <button key={w} className={`ws-item${w === workspace ? ' on' : ''}`} onClick={() => switchTo(w)}>
+              <button key={w} className={`ws-item${w === workspace ? ' on' : ''}`} onClick={() => void switchTo(w)}>
                 <span className="ws-item-name">{w}</span>
                 {w === workspace && <Check size={14} />}
               </button>
@@ -200,11 +227,12 @@ function SettingsMenu() {
   const [open, setOpen] = useState(false)
   const [hib, setHib] = useState(0)
   const [keep, setKeep] = useState(false)
+  const term = useTermSettings()
   const root = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    window.canvas.app.hibernate.get().then((r) => setHib(r.min)).catch(() => {})
-    window.canvas.app.keepDaemon.get().then((r) => setKeep(r.keep)).catch(() => {})
+    window.canvas.app.hibernate.get().then((r) => setHib(r.min)).catch((e) => toast.erro(`Não consegui ler a hibernação: ${errorText(e)}`))
+    window.canvas.app.keepDaemon.get().then((r) => setKeep(r.keep)).catch((e) => toast.erro(`Não consegui ler "manter ao fechar": ${errorText(e)}`))
   }, [])
 
   useEffect(() => {
@@ -225,7 +253,7 @@ function SettingsMenu() {
 
   return (
     <div className="agents settings" ref={root}>
-      <button className="icon-btn" onClick={() => setOpen((o) => !o)} title="Configurações">
+      <button className="icon-btn" onClick={() => setOpen((o) => !o)} title="Configurações" aria-label="Configurações" aria-haspopup="dialog" aria-expanded={open}>
         <Settings2 size={16} />
       </button>
       {open && (
@@ -236,7 +264,12 @@ function SettingsMenu() {
             <select
               value={hib}
               title="Hibernar agentes ociosos (libera RAM; a conversa é retomada ao voltar)"
-              onChange={(e) => window.canvas.app.hibernate.set(Number(e.target.value)).then((r) => setHib(r.min)).catch(() => {})}
+              onChange={(e) =>
+                window.canvas.app.hibernate
+                  .set(Number(e.target.value))
+                  .then((r) => setHib(r.min))
+                  .catch((err) => toast.erro(`Não consegui salvar a hibernação: ${errorText(err)}`))
+              }
             >
               <option value={0}>desligado</option>
               {[1, 5, 15, 30, 60].map((m) => (
@@ -253,10 +286,35 @@ function SettingsMenu() {
               onChange={(e) => {
                 const k = e.target.checked
                 setKeep(k)
-                window.canvas.app.keepDaemon.set(k).then((r) => setKeep(r.keep)).catch(() => {})
+                window.canvas.app.keepDaemon
+                  .set(k)
+                  .then((r) => setKeep(r.keep))
+                  .catch((err) => {
+                    setKeep(!k)
+                    toast.erro(`Não consegui salvar "manter ao fechar": ${errorText(err)}`)
+                  })
               }}
             />
             <span>Manter agentes rodando ao fechar</span>
+          </label>
+          <div className="menu-sep" />
+          <label className="settings-row" title="Tamanho da fonte do terminal em todos os cards (aplica na hora)">
+            <Type size={14} />
+            <span className="lbl">Tamanho da fonte do terminal</span>
+            <select value={term.fontSize} onChange={(e) => setTermFontSize(Number(e.target.value))}>
+              {Array.from({ length: MAX_FONT_SIZE - MIN_FONT_SIZE + 1 }, (_, i) => MIN_FONT_SIZE + i).map((n) => (
+                <option key={n} value={n}>
+                  {n} px
+                </option>
+              ))}
+            </select>
+          </label>
+          <label
+            className="radio-row settings-check"
+            title="Usa WebGL para desenhar o terminal (mais rápido). Desligue se aparecerem artefatos."
+          >
+            <input type="checkbox" checked={term.webgl} onChange={(e) => setTermWebgl(e.target.checked)} />
+            <span>Aceleração de vídeo do terminal (WebGL)</span>
           </label>
         </div>
       )}
@@ -281,7 +339,7 @@ function ViewSwitch() {
   )
 }
 
-export default function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCreateWorkspace, onRenameWorkspace, onDeleteWorkspace }: Props) {
+function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCreateWorkspace, onRenameWorkspace, onDeleteWorkspace, onShowShortcuts }: Props) {
   const cwd = useStore((s) => s.cwd)
 
   const pickDir = async () => {
@@ -326,7 +384,13 @@ export default function Toolbar({ onNewCard, onNewNote, onSwitchWorkspace, onCre
 
       <ProvidersPanel />
 
+      <button className="icon-btn" onClick={onShowShortcuts} title="Atalhos de teclado (?)" aria-label="Atalhos de teclado">
+        <Keyboard size={16} />
+      </button>
+
       <SettingsMenu />
     </header>
   )
 }
+
+export default memo(Toolbar)

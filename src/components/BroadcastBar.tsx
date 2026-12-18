@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { useStore } from '../store'
 import { Send } from './icons'
 
 type Target = 'selected' | 'linked' | 'all'
 
-export default function BroadcastBar() {
+function BroadcastBar() {
   const [text, setText] = useState('')
   const [target, setTarget] = useState<Target>('selected')
   const [flash, setFlash] = useState('')
@@ -34,7 +34,7 @@ export default function BroadcastBar() {
 
   return (
     <footer className="broadcast">
-      <select value={target} onChange={(e) => setTarget(e.target.value as Target)}>
+      <select value={target} onChange={(e) => setTarget(e.target.value as Target)} aria-label="Destino da mensagem">
         <option value="selected">Selecionados</option>
         <option value="linked">Conectados aos selecionados</option>
         <option value="all">Todos</option>
@@ -52,10 +52,12 @@ export default function BroadcastBar() {
           }
         }}
       />
-      <button className="send-btn" disabled={!ids.length || !text.trim()} onClick={send} title="Enviar (Enter)">
+      <button className="send-btn" disabled={!ids.length || !text.trim()} onClick={send} title="Enviar (Enter)" aria-label="Enviar (Enter)">
         <Send size={15} />
       </button>
       {flash && <span className="flash">{flash}</span>}
     </footer>
   )
 }
+
+export default memo(BroadcastBar)

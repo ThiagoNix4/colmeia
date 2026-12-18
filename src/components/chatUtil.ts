@@ -1,7 +1,13 @@
 import type { Preset } from '../../electron/types'
-import type { CardNode } from '../store'
 
 export type CardKind = 'claude' | 'opencode' | 'codex' | 'gemini' | 'shell' | 'other'
+
+/** Dados mínimos do card usados pelo Modo Chat (evita assinar posição/tamanho no store). */
+export type ChatCard = {
+  id: string
+  data: { preset: string; title: string; cwd: string; model?: string }
+}
+type PresetCard = { id: string; data: { preset: string } }
 
 /** Ferramenta do card (pelo preset: `tool` do formulário, senão o 1º termo do comando). */
 export function cardKind(preset: Preset | undefined, presetId: string): CardKind {
@@ -25,18 +31,18 @@ export const KIND_LABEL: Record<CardKind, string> = {
   opencode: 'opencode',
   codex: 'Codex',
   gemini: 'Gemini',
-  shell: 'Terminal',
+  shell: 'Terminal (shell puro)',
   other: 'Agente'
 }
 
 /** Gerente primeiro; as demais operárias na ordem do canvas. */
-export function sortChatCards(cards: CardNode[]): CardNode[] {
+export function sortChatCards<T extends PresetCard>(cards: T[]): T[] {
   const mgr = cards.filter((c) => c.data.preset === 'claude-manager')
   return [...mgr, ...cards.filter((c) => c.data.preset !== 'claude-manager')]
 }
 
 /** Card aberto por padrão: o Gerente; senão o primeiro Claude; senão o primeiro card. */
-export function defaultChatCard(cards: CardNode[], presets: Preset[]): CardNode | undefined {
+export function defaultChatCard<T extends PresetCard>(cards: T[], presets: Preset[]): T | undefined {
   return (
     cards.find((c) => c.data.preset === 'claude-manager') ??
     cards.find((c) => cardKind(presets.find((p) => p.id === c.data.preset), c.data.preset) === 'claude') ??

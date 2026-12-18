@@ -95,11 +95,101 @@ type waker struct {
 }
 
 func (w waker) Send(id, text string, enter bool) bool {
-	if w.s.wake(id) != nil {
+	if err := w.sendErr(id, text, enter); err != nil {
+		log.Printf("enviar %s: %v", id, err)
 		return false
 	}
-	return w.Manager.Send(id, text, enter)
+	return true
 }
+
+// wakeReady: acorda o card (se hibernado) e, em card recém-criado, espera o TUI iniciar.
+func (w waker) wakeReady(id string) error {
+	info, found := w.Manager.Get(id)
+	woke := found && info.Hibernated
+	fresh := found && (info.Created.IsZero() || time.Since(info.Created) < 10*time.Second)
+	if err := w.s.wake(id); err != nil {
+		return err
+	}
+	if fresh && !woke { // card recém-criado: espera o TUI iniciar antes de digitar
+		waitCardReady(w.Manager, id, 10*time.Second)
+	}
+	return nil
+}
+
+// sendErr: como Send, mas devolve o erro real (CLI/UI mostram o motivo).
+func (w waker) sendErr(id, text string, enter bool) error {
+	if err := w.wakeReady(id); err != nil {
+		return err
+	}
+	if w.Manager.Send(id, text, enter) {
+		return nil
+	}
+	if info, ok := w.Manager.Get(id); ok && info.Hibernated { // corrida com o sweeper
+		if err := w.s.wake(id); err != nil {
+			return err
+		}
+		if w.Manager.Send(id, text, enter) {
+			return nil
+		}
+	}
+	return errors.New("card encerrado")
+}
+
+// writeErr: como Write, mas devolve erro real e usa a mesma espera de sendErr.
+func (w waker) writeErr(id string, data []byte) error {
+	if err := w.wakeReady(id); err != nil {
+		return err
+	}
+	err := w.Manager.Write(id, data)
+	if err == nil {
+		return nil
+	}
+	if info, ok := w.Manager.Get(id); ok && info.Hibernated { // corrida com o sweeper
+		if werr := w.s.wake(id); werr != nil {
+			return werr
+		}
+		return w.Manager.Write(id, data)
+	}
+	return err
+}
+
+// waitCardReady: espera um card recém-criado produzir a 1ª saída (boot do shell/TUI) e, no
+// máximo cardReadyQuiet depois dela, ficar ocioso. TUI com spinner nunca fica quieto: segue
+// em frente sem erro para não prender o comando por 10s.
+func waitCardReady(t term.Manager, id string, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for {
+		info, ok := t.Get(id)
+		if !ok || !info.Alive || info.Created.IsZero() || info.LastActive.IsZero() || !info.LastActive.Before(info.Created) {
+			break
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if info, ok := t.Get(id); !ok || !info.Alive {
+		return
+	}
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		return
+	}
+	idle := 300 * time.Millisecond
+	quiet := cardReadyQuiet
+	if rem < quiet {
+		quiet = rem
+	}
+	if idle > quiet {
+		idle = quiet
+	}
+	if idle < 20*time.Millisecond {
+		idle = 20 * time.Millisecond
+	}
+	t.WaitIdle(id, idle, quiet) // não ficar ocioso (spinner) não é erro: envia mesmo assim
+}
+
+const cardReadyQuiet = 2 * time.Second
 
 func (w waker) Write(id string, data []byte) error {
 	if err := w.s.wake(id); err != nil {
@@ -126,14 +216,51 @@ func (s *Server) wakeN(id string, notify bool) error {
 		return nil
 	}
 	if err := t.Wake(s.buildSpawn(spawnIn{ID: id, Preset: info.Preset, Title: info.Title, Cwd: info.Cwd})); err != nil {
-		return err
+		return fmt.Errorf("acordar %s: %w", id, err)
 	}
 	if notify {
 		s.broadcastUI(Args{"ev": "pty.woke", "id": id})
 	}
 	t.WaitIdle(id, 1500*time.Millisecond, 10*time.Second)
+	if now, ok := t.Get(id); ok && !now.Alive && !now.Hibernated {
+		last := ""
+		if txt, err := t.Read(id, 10); err == nil {
+			last = lastCleanLine(txt)
+		}
+		if last != "" {
+			return fmt.Errorf("card %s encerrou ao acordar: %s", id, last)
+		}
+		return fmt.Errorf("card %s encerrou ao acordar", id)
+	}
 	s.setBase(id, t.Descendants(id)) // árvore recém-subida = baseline do card
 	return nil
+}
+
+// cleanStatusLine: tira box drawing/blocos e colapsa espaços; limita a ~120 caracteres.
+func cleanStatusLine(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= 0x2500 && r <= 0x259F {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	out := strings.Join(strings.Fields(b.String()), " ")
+	if r := []rune(out); len(r) > 120 {
+		out = string(r[:120])
+	}
+	return out
+}
+
+// lastCleanLine: última linha útil da tela (ignora linhas que viraram vazias após limpar).
+func lastCleanLine(screen string) string {
+	lines := tailLines(screen, 10)
+	for i := len(lines) - 1; i >= 0; i-- {
+		if l := cleanStatusLine(lines[i]); l != "" {
+			return l
+		}
+	}
+	return ""
 }
 
 // card.focus: a UI informa o card focado e os visíveis (nunca hibernam).
@@ -169,14 +296,24 @@ func (s *Server) isAgent(i term.Info) bool {
 	return false
 }
 
+// focusTTL: por quanto tempo o último card.focus da UI protege os cards focados/visíveis
+// (o app reenvia a cada 60s; se fechar sem avisar, o foco expira e o sweeper volta a agir).
+const focusTTL = 3 * time.Minute
+
 // hibernateSweep: hiberna agentes ociosos há ≥ min minutos (um passe).
 func (s *Server) hibernateSweep(min int) {
 	if min <= 0 {
 		return
 	}
 	t := s.cfg.Term
-	// foco/visibilidade não protegem: card sem uso (sem entrada/saída) hiberna mesmo na tela;
-	// o xterm mantém o scrollback e qualquer tecla acorda.
+	focused := map[string]bool{}
+	s.mu.Lock()
+	if !s.focusAt.IsZero() && time.Since(s.focusAt) < focusTTL {
+		for id := range s.focused {
+			focused[id] = true
+		}
+	}
+	s.mu.Unlock()
 	infos := t.List()
 	base := s.baseMap()
 	for _, i := range infos { // baseline de todo agente vivo a cada passe (antes do teste de ociosidade)
@@ -189,6 +326,9 @@ func (s *Server) hibernateSweep(min int) {
 	}
 	for _, i := range infos {
 		if !i.Alive || i.Hibernated || i.Preset == store.ManagerID || !s.isAgent(i) {
+			continue
+		}
+		if focused[i.ID] {
 			continue
 		}
 		if time.Since(i.LastActive) < time.Duration(min)*time.Minute || store.CardFlag(i.ID, "noHibernate") {

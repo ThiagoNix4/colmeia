@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestWorkspaceBakAndCorrupt(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -64,6 +67,45 @@ func TestBuiltinOverrideAndReset(t *testing.T) {
 	cur, _, err = AddUserPreset(LoadPresets(), "Revisor", "claude", "haiku", false)
 	if err == nil {
 		t.Fatalf("expected duplicate label error, got %+v", cur)
+	}
+}
+
+func TestAddUserPresetWorkerTools(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	// opencode: --worker é aceito sem erro e é no-op (o WORKER.md já entra no buildSpawn)
+	cur, worker, err := AddUserPreset(LoadPresets(), "Opencode Worker", "opencode", "opencode/big-pickle", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if worker.Tool != "opencode" || worker.Model != "opencode/big-pickle" {
+		t.Fatalf("preset opencode worker = %+v", worker)
+	}
+	cur, plain, err := AddUserPreset(cur, "Opencode Plain", "opencode", "opencode/big-pickle", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if worker.Command != plain.Command {
+		t.Fatalf("no opencode --worker deve ser no-op: worker=%q plain=%q", worker.Command, plain.Command)
+	}
+	// claude: --worker muda de fato o comando (injeta as regras do WORKER.md)
+	cur, cworker, err := AddUserPreset(cur, "Claude Worker", "claude", "sonnet", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, cplain, err := AddUserPreset(cur, "Claude Plain", "claude", "sonnet", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cworker.Command, "WORKER.md") || cworker.Command == cplain.Command {
+		t.Fatalf("claude worker deve usar WORKER.md: worker=%q plain=%q", cworker.Command, cplain.Command)
+	}
+	// ferramenta sem suporte a --worker devolve erro claro (não ignora a flag)
+	_, _, err = AddUserPreset(cur, "Codex Worker", "codex", "gpt-5-codex", true)
+	if err == nil || !strings.Contains(err.Error(), "--worker") || !strings.Contains(err.Error(), "opencode") {
+		t.Fatalf("codex worker deveria explicar que --worker só vale para claude (opencode já tem WORKER.md), veio %v", err)
 	}
 }
 

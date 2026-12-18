@@ -180,5 +180,5 @@ Exemplo de preset novo (os presets são lidos quando o app abre):
 Regras dos workers em [`docs/WORKER.md`](docs/WORKER.md); referência do CLI, notas, arquitetura, protocolo de economia e playbooks em [`docs/agents/`](docs/agents/). O Gerente usa `colmeia ask --result` / `colmeia result` para ler só o `RESUMO:` dos workers.
 
 ## Notas
-- Os terminais usam o renderer DOM do xterm com a fonte **FiraCode Nerd Font Mono** (alias `CanvasTerm` em `src/styles.css`), porque o renderer WebGL desenhava a Nerd Font errado. Para testar o WebGL, rode `localStorage.setItem('colmeia.webgl','1')` no DevTools (Ctrl+Shift+I) e recarregue.
+- Os terminais usam a fonte **FiraCode Nerd Font Mono** (alias `CanvasTerm` em `src/styles.css`). O card ativo/selecionado usa o renderer WebGL do xterm (com `customGlyphs` para blocos e linhas conectarem); os demais e o fallback usam o renderer DOM. O WebGL aplica uma correção de runtime (`src/xtermWebglFix.ts`) para o atlas usar a fonte certa e a célula fracionária ficar igual à do DOM; se a API interna do addon mudar, o card cai no DOM. Para desligar o WebGL, rode `localStorage.setItem('colmeia.webgl','0')` no DevTools (Ctrl+Shift+I) e recarregue.
 - Se `colmeia` não for encontrado fora do app, adicione `export PATH="$HOME/.local/bin:$PATH"` ao `~/.zshrc`. Dentro dos cards ele já está no PATH.

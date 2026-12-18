@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -202,14 +203,23 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 		env["COLMEIA_WORKSPACE_ROOT"] = r
 	}
 	env["COLMEIA_SOCK"], env["COLMEIA_TOKEN"] = s.cfg.SockPath, auth.TokenFor(in.ID)
-	// Windows: a chave é "Path"; sobrescreve a existente (sem duplicar por caixa)
-	pathKey := "PATH"
-	for k := range env {
-		if strings.EqualFold(k, "PATH") {
-			pathKey = k
+	// Windows: env é case-insensitive e a chave costuma ser "Path"; escolhe de forma determinística
+	// e remove variantes duplicadas. No unix o ambiente é case-sensitive: só a chave "PATH" exata.
+	pathKey := pathEnvKey(env)
+	if cli := strings.TrimSpace(s.cfg.CliDir); cli != "" {
+		if runtime.GOOS == "windows" {
+			for k := range env {
+				if k != pathKey && strings.EqualFold(k, "PATH") {
+					delete(env, k)
+				}
+			}
+		}
+		if p := freshPath(env[pathKey]); p != "" {
+			env[pathKey] = cli + string(os.PathListSeparator) + p
+		} else {
+			env[pathKey] = cli
 		}
 	}
-	env[pathKey] = s.cfg.CliDir + string(os.PathListSeparator) + freshPath(env[pathKey])
 	env["COLMEIA_INSTANCE"] = auth.Instance() // CLI e statusline dos cards falam com ESTE daemon
 	if runtime.GOOS == "windows" {
 		// CLIs instaladas pelo npm (opencode, codex, gemini…) são shims .ps1, que o PowerShell recusa com a
@@ -256,6 +266,30 @@ func (s *Server) buildSpawn(in spawnIn) term.SpawnReq {
 		req.FreshBefore = time.UnixMilli(in.FreshBefore)
 	}
 	return req
+}
+
+// pathEnvKey: chave do PATH no env herdado. No Windows (case-insensitive) escolhe de forma
+// determinística entre variantes; nos demais sistemas a chave é exatamente "PATH".
+func pathEnvKey(env map[string]string) string {
+	if runtime.GOOS != "windows" {
+		return "PATH"
+	}
+	keys := make([]string, 0, 1)
+	for k := range env {
+		if strings.EqualFold(k, "PATH") {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return "PATH"
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if k == "Path" { // grafia canônica do Windows
+			return k
+		}
+	}
+	return keys[0]
 }
 
 // docsArg: no Windows (PowerShell) ' vira ” dentro de aspas simples.

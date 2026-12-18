@@ -32,6 +32,13 @@ func waitOne(t term.Manager, isClaude func(preset string) bool, id string, idle,
 	screen, _ := t.ReadScreen(id)
 	last, hasErr := scanTail(text)
 	switch {
+	case found && info.Hibernated && hasErr:
+		// terminou com erro antes de o sweeper hibernar: o erro vale mais que o estado
+		res["status"] = "error"
+	case found && info.Hibernated:
+		// terminou o trabalho sem erro e o sweeper hibernou: conta como concluído
+		res["status"] = "ok"
+		res["hibernated"] = true
 	case found && isClaude(info.Preset) && trustExited(text) && (!found || !info.Alive || endsAtPrompt(text)):
 		res["status"] = "saiu"
 		res["lastLine"] = "claude saiu: pasta não confiável"

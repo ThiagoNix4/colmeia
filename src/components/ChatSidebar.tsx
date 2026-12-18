@@ -1,20 +1,21 @@
-import { useEffect, useRef, useState } from 'react'
-import { STATUS_LABEL, useAgentStatus, useStore, type CardNode } from '../store'
-import { KIND_LABEL, baseName, cardKind } from './chatUtil'
+import { memo, useEffect, useRef, useState } from 'react'
+import { STATUS_LABEL, useAgentStatus, useStore } from '../store'
+import { KIND_LABEL, baseName, cardKind, type ChatCard } from './chatUtil'
 import { AgentAvatar } from './AgentAvatar'
 import { Ellipsis, LayoutGrid, Plus } from './icons'
 import RenameInput from './RenameInput'
 
 interface RowProps {
-  c: CardNode
+  c: ChatCard
   selected: boolean
   renaming: boolean
+  menuOpen: boolean
   onSelect: (id: string) => void
   onMenu: (id: string, x: number, y: number) => void
   onRenameDone: (id: string, value: string | null) => void
 }
 
-function Row({ c, selected, renaming, onSelect, onMenu, onRenameDone }: RowProps) {
+function Row({ c, selected, renaming, menuOpen, onSelect, onMenu, onRenameDone }: RowProps) {
   const preset = useStore((s) => s.presets.find((p) => p.id === c.data.preset))
   const status = useAgentStatus(c.id)
   const unread = useStore((s) => s.chatUnread[c.id] ?? 0)
@@ -40,6 +41,11 @@ function Row({ c, selected, renaming, onSelect, onMenu, onRenameDone }: RowProps
         {c.data.cwd && (
           <span className="chat-row-cwd" title={c.data.cwd}>
             {baseName(c.data.cwd)}
+          </span>
+        )}
+        {kind !== 'claude' && (
+          <span className="chat-row-tag" title="A conversa deste agente fica no terminal">
+            só terminal
           </span>
         )}
       </span>
@@ -71,6 +77,8 @@ function Row({ c, selected, renaming, onSelect, onMenu, onRenameDone }: RowProps
         className="icon chat-row-more"
         title="Mais ações"
         aria-label={`Mais ações para ${c.data.title}`}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
         onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect()
           onMenu(c.id, r.left, r.bottom + 4)
@@ -83,20 +91,22 @@ function Row({ c, selected, renaming, onSelect, onMenu, onRenameDone }: RowProps
 }
 
 /** Lista de agentes do espaço de trabalho (Gerente primeiro) com o estado de cada um. */
-export default function ChatSidebar({
+function ChatSidebar({
   cards,
   selected,
   onSelect,
   onMenu,
   renamingId,
+  menuId,
   onRenameDone,
   onNew
 }: {
-  cards: CardNode[]
+  cards: ChatCard[]
   selected: string
   onSelect: (id: string) => void
   onMenu: (id: string, x: number, y: number) => void
   renamingId: string | null
+  menuId: string | null
   onRenameDone: (id: string, value: string | null) => void
   onNew: () => void
 }) {
@@ -118,8 +128,8 @@ export default function ChatSidebar({
   const shown = q ? cards.filter((c) => c.data.title.toLowerCase().includes(q) || baseName(c.data.cwd || '').toLowerCase().includes(q)) : cards
   const mgr = shown.filter((c) => c.data.preset === 'claude-manager')
   const workers = shown.filter((c) => c.data.preset !== 'claude-manager')
-  const row = (c: CardNode) => (
-    <Row key={c.id} c={c} selected={c.id === selected} renaming={renamingId === c.id} onSelect={onSelect} onMenu={onMenu} onRenameDone={onRenameDone} />
+  const row = (c: ChatCard) => (
+    <Row key={c.id} c={c} selected={c.id === selected} renaming={renamingId === c.id} menuOpen={menuId === c.id} onSelect={onSelect} onMenu={onMenu} onRenameDone={onRenameDone} />
   )
 
   return (
@@ -165,3 +175,5 @@ export default function ChatSidebar({
     </aside>
   )
 }
+
+export default memo(ChatSidebar)

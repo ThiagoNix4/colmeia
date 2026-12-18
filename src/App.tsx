@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -21,8 +21,14 @@ import Logo from './components/Logo'
 import CardMenu from './components/CardMenu'
 import { deleteCard, startCanvasRename } from './cardActions'
 import ConfirmHost from './components/ConfirmHost'
+import Toasts from './components/Toasts'
 import { useChatMonitor } from './useChatMonitor'
-import { Plus } from './components/icons'
+import { CopyPlus, Link, Pencil, Plus, RotateCw, Trash2, X } from './components/icons'
+import { askConfirm } from './confirm'
+import { toast } from './toast'
+import { useMenuNav } from './components/menuNav'
+import ShortcutsPanel from './components/ShortcutsPanel'
+import { shouldIgnoreShortcut } from './keyGuards'
 import { CARD_H, CARD_W, NOTE_H, NOTE_W, edgeMode, notesApi, toWorkspace, uniqueTitle, useStore, type CanvasNode, type CardNode, type NoteCard, type NoteNode as NoteNodeModel } from './store'
 import type { CanvasEvent, Preset, Workspace } from '../electron/types'
 
@@ -37,7 +43,131 @@ function ipcError(err: unknown): Error {
   return new Error(raw.replace(/^.*?Error invoking remote method '[^']*':\s*(Error:\s*)?/, ''))
 }
 
+type FlowCanvasProps = {
+  scheduleSave: () => void
+  onEdgeMenu: (id: string, x: number, y: number) => void
+  onNodeMenu: (id: string, x: number, y: number) => void
+  onPaneClick: () => void
+  onMoveStart: () => void
+}
+
+/** Ilha do ReactFlow: assina nodes/edges só aqui, para arrastar um card não re-renderizar o resto do app. */
+const FlowCanvas = memo(function FlowCanvas({ scheduleSave, onEdgeMenu, onNodeMenu, onPaneClick, onMoveStart }: FlowCanvasProps) {
+  const nodes = useStore((s) => s.nodes)
+  const edges = useStore((s) => s.edges)
+  const presets = useStore((s) => s.presets)
+  const linkFrom = useStore((s) => s.linkFrom)
+  const onNodesChange = useStore((s) => s.onNodesChange)
+  const onEdgesChange = useStore((s) => s.onEdgesChange)
+  const connect = useStore((s) => s.connect)
+  const shownNodes = useMemo(
+    () => (linkFrom ? nodes.map((n) => (n.id === linkFrom ? { ...n, className: 'link-src' } : n)) : nodes),
+    [nodes, linkFrom]
+  )
+  const minimapColor = useMemo(() => {
+    const map = new Map(presets.map((p) => [p.id, p.color]))
+    return (n: CanvasNode) => (n.type === 'note' ? '#e8b04a' : map.get(n.data.preset) ?? '#8b93a7')
+  }, [presets])
+  const onConnect = useCallback(
+    (c: Connection) => connect(c.source, c.target, c.sourceHandle ?? undefined, c.targetHandle ?? undefined),
+    [connect]
+  )
+  const onLinkClick = useCallback((id: string) => {
+    const st = useStore.getState()
+    const src = st.linkFrom
+    if (!src || src === id) return
+    const a = st.nodes.find((n) => n.id === src)
+    const b = st.nodes.find((n) => n.id === id)
+    if (!a || !b || (a.type === 'note' && b.type === 'note')) return
+    if (st.edges.some((e) => (e.source === src && e.target === id) || (e.source === id && e.target === src))) st.unlink(src, id)
+    else st.connect(src, id)
+  }, [])
+
+  return (
+    <ReactFlow<CanvasNode>
+      nodes={shownNodes}
+      edges={edges}
+      nodeTypes={nodeTypes}
+      // onlyRenderVisibleElements removido: replay do daemon (anel 512KB) não preserva seleção/scrollback
+      edgeTypes={edgeTypes}
+      defaultEdgeOptions={defaultEdgeOptions}
+      connectionMode={ConnectionMode.Loose}
+      onNodesChange={onNodesChange}
+      onEdgesChange={onEdgesChange}
+      onConnect={onConnect}
+      onMoveEnd={scheduleSave}
+      minZoom={0.1}
+      maxZoom={2}
+      panOnScroll
+      zoomOnScroll={false}
+      zoomActivationKeyCode="Control"
+      panOnDrag={[1, 2]}
+      selectionOnDrag
+      selectionMode={SelectionMode.Partial}
+      selectionKeyCode={null}
+      multiSelectionKeyCode={['Control', 'Shift']}
+      deleteKeyCode={['Delete', 'Backspace']}
+      onSelectionStart={() => {
+        // tira o foco do terminal/nota: senão o Delete vai para o xterm e não para o canvas
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+      }}
+      onBeforeDelete={async ({ nodes: sel, edges }) => {
+        // cards/notas fecham pelo próprio close() (mata o pty, salva a nota), igual ao X
+        if (sel.length) {
+          const ok = await askConfirm({
+            title: `Fechar ${sel.length} ${sel.length === 1 ? 'card selecionado' : 'cards selecionados'}?`,
+            body: 'Os terminais e notas selecionados serão fechados.',
+            confirmLabel: 'Fechar',
+            danger: true
+          })
+          if (ok) window.dispatchEvent(new CustomEvent('colmeia:close-nodes', { detail: sel.map((n) => n.id) }))
+          return false
+        }
+        return edges.length ? { nodes: [], edges } : false
+      }}
+      onEdgeContextMenu={(e, edge) => {
+        e.preventDefault()
+        onEdgeMenu(edge.id, e.clientX, e.clientY)
+      }}
+      onPaneClick={onPaneClick}
+      onNodeClick={(_e, n) => onLinkClick(n.id)}
+      onNodeContextMenu={(e, n) => {
+        e.preventDefault()
+        onNodeMenu(n.id, e.clientX, e.clientY)
+      }}
+      onMoveStart={onMoveStart}
+      isValidConnection={(c) => {
+        const ns = useStore.getState().nodes
+        const a = ns.find((n) => n.id === c.source)
+        const b = ns.find((n) => n.id === c.target)
+        return !!a && !!b && !(a.type === 'note' && b.type === 'note')
+      }}
+      proOptions={{ hideAttribution: true }}
+      colorMode="dark"
+    >
+      <Background variant={BackgroundVariant.Dots} gap={28} size={1.4} color="#2b3140" />
+      {nodes.length > 0 && <MiniMap<CanvasNode> pannable zoomable nodeColor={minimapColor} maskColor="#0b0d12cc" />}
+      <Controls showInteractive={false} />
+    </ReactFlow>
+  )
+})
+
 function EdgeMenu({ id, x, y, onClose }: { id: string; x: number; y: number; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState({ left: x, top: y })
+  useMenuNav(ref, onClose)
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) onClose()
+    }
+    document.addEventListener('mousedown', onDown, true)
+    return () => document.removeEventListener('mousedown', onDown, true)
+  }, [onClose])
+  useEffect(() => {
+    const r = ref.current?.getBoundingClientRect()
+    if (!r) return
+    setPos({ left: Math.max(8, Math.min(x, window.innerWidth - r.width - 8)), top: Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) })
+  }, [x, y])
   const st = useStore.getState()
   const edge = st.edges.find((e) => e.id === id)
   if (!edge) return null
@@ -48,28 +178,102 @@ function EdgeMenu({ id, x, y, onClose }: { id: string; x: number; y: number; onC
     onClose()
   }
   return (
-    <div className="edge-menu" style={{ left: x, top: y }} onMouseLeave={onClose}>
-      <button onClick={act(() => st.removeEdge(id))}>Excluir</button>
-      <button onClick={act(() => st.reverseEdge(id))}>Inverter direção</button>
+    <div
+      className="edge-menu"
+      ref={ref}
+      role="menu"
+      aria-label="Ações do link"
+      style={pos}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <button role="menuitem" className="danger" onClick={act(() => st.removeEdge(id))}>
+        <Trash2 size={14} /> Excluir
+      </button>
+      <button role="menuitem" onClick={act(() => st.reverseEdge(id))}>
+        <RotateCw size={14} /> Inverter direção
+      </button>
       {bothTerm && (
-        <button onClick={act(() => st.setEdgeMode(id, mode === 'pipe' ? 'control' : 'pipe'))}>
-          Modo: {mode === 'pipe' ? 'pipe → control' : 'control → pipe'}
+        <button role="menuitem" onClick={act(() => st.setEdgeMode(id, mode === 'pipe' ? 'control' : 'pipe'))}>
+          <Link size={14} /> Modo: {mode === 'pipe' ? 'pipe → control' : 'control → pipe'}
         </button>
       )}
     </div>
   )
 }
 
+function NoteMenu({
+  id,
+  x,
+  y,
+  onClose,
+  onRename,
+  onDuplicate,
+  onLink,
+  onDelete
+}: {
+  id: string
+  x: number
+  y: number
+  onClose: () => void
+  onRename: () => void
+  onDuplicate: () => void
+  onLink: () => void
+  onDelete: () => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState({ left: x, top: y })
+  useMenuNav(ref, onClose)
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) onClose()
+    }
+    document.addEventListener('mousedown', onDown, true)
+    return () => document.removeEventListener('mousedown', onDown, true)
+  }, [onClose])
+  useEffect(() => {
+    const r = ref.current?.getBoundingClientRect()
+    if (!r) return
+    setPos({ left: Math.max(8, Math.min(x, window.innerWidth - r.width - 8)), top: Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) })
+  }, [x, y])
+  const act = (fn: () => void) => () => {
+    onClose()
+    fn()
+  }
+  return (
+    <div
+      className="edge-menu card-menu note-menu"
+      ref={ref}
+      role="menu"
+      aria-label="Ações da nota"
+      style={pos}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <button role="menuitem" onClick={act(() => setTimeout(onRename, 80))}>
+        <Pencil size={14} /> Renomear
+      </button>
+      <button role="menuitem" onClick={act(onDuplicate)}>
+        <CopyPlus size={14} /> Duplicar
+      </button>
+      <button role="menuitem" onClick={act(onLink)}>
+        <Link size={14} /> Criar link
+      </button>
+      <div className="menu-sep" role="separator" />
+      <button role="menuitem" className="danger" title="Fechar (o arquivo .md continua salvo)" onClick={act(onDelete)}>
+        <X size={14} /> Fechar (o arquivo .md continua salvo)
+      </button>
+    </div>
+  )
+}
+
 export default function App() {
-  const nodes = useStore((s) => s.nodes)
-  const edges = useStore((s) => s.edges)
   const ready = useStore((s) => s.ready)
   const viewMode = useStore((s) => s.viewMode)
-  const presets = useStore((s) => s.presets)
-  const onNodesChange = useStore((s) => s.onNodesChange)
-  const onEdgesChange = useStore((s) => s.onEdgesChange)
-  const connect = useStore((s) => s.connect)
+  const hasNodes = useStore((s) => s.nodes.length > 0)
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const openShortcuts = useCallback(() => setShortcutsOpen(true), [])
+  const closeShortcuts = useCallback(() => setShortcutsOpen(false), [])
+  const [bootError, setBootError] = useState('')
   const rf = useReactFlow()
   const rfRef = useRef(rf)
   rfRef.current = rf
@@ -174,7 +378,11 @@ export default function App() {
       window.canvas.presets.get()
     ])
     // As notas vêm do índice próprio do main (mesmo store que o CLI e o Obsidian usam)
-    const notes = (await notesApi()?.list(ws.name).catch(() => [])) ?? []
+    const notes =
+      (await notesApi()?.list(ws.name).catch((err) => {
+        toast.erro(`Não consegui carregar as notas: ${ipcError(err).message}`)
+        return []
+      })) ?? []
     const nodes: CanvasNode[] = [
       ...ws.cards.map(
         (c): CardNode => ({
@@ -227,9 +435,17 @@ export default function App() {
   }, [])
 
   // Carga inicial
-  useEffect(() => {
-    loadWorkspace()
+  const boot = useCallback(async () => {
+    setBootError('')
+    try {
+      await loadWorkspace()
+    } catch (err) {
+      setBootError(ipcError(err).message || 'Erro desconhecido')
+    }
   }, [loadWorkspace])
+  useEffect(() => {
+    void boot()
+  }, [boot])
 
   // Autosave (debounce 1s)
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -414,11 +630,15 @@ export default function App() {
     async (presetId: string) => {
       const st = useStore.getState()
       const preset = st.presets.find((p) => p.id === presetId)
-      const id = await window.canvas.app.newId()
-      const titles = useStore.getState().nodes.map((n) => n.data.title)
-      const pos = freeSpot()
-      st.addCard({ id, preset: presetId, title: uniqueTitle(preset?.label ?? presetId, titles), cwd: '' }, pos)
-      reveal(pos)
+      try {
+        const id = await window.canvas.app.newId()
+        const titles = useStore.getState().nodes.map((n) => n.data.title)
+        const pos = freeSpot()
+        st.addCard({ id, preset: presetId, title: uniqueTitle(preset?.label ?? presetId, titles), cwd: '' }, pos)
+        reveal(pos)
+      } catch (err) {
+        toast.erro(`Não consegui criar o agente: ${ipcError(err).message}`)
+      }
     },
     [freeSpot, reveal]
   )
@@ -427,7 +647,7 @@ export default function App() {
     const st = useStore.getState()
     const api = notesApi()
     if (!api) {
-      window.alert('Notas indisponíveis: reinicie o Colmeia para carregar a versão nova.')
+      toast.erro('Notas indisponíveis: reinicie o Colmeia para carregar a versão nova.')
       return
     }
     try {
@@ -436,9 +656,46 @@ export default function App() {
       st.addNote(note, pos)
       reveal(pos, note.width || NOTE_W, note.height || NOTE_H)
     } catch (err) {
-      window.alert(ipcError(err).message)
+      toast.erro(`Não consegui criar a nota: ${ipcError(err).message}`)
     }
   }, [freeSpot, reveal])
+
+  const duplicateNote = useCallback(
+    async (id: string) => {
+      const st = useStore.getState()
+      const node = st.nodes.find((n) => n.id === id)
+      if (!node || node.type !== 'note') return
+      const api = notesApi()
+      if (!api) {
+        toast.erro('Notas indisponíveis: reinicie o Colmeia para carregar a versão nova.')
+        return
+      }
+      try {
+        const title = uniqueTitle(
+          `${node.data.title} (cópia)`,
+          st.nodes.map((n) => n.data.title)
+        )
+        const created = await api.create(st.workspace, title)
+        try {
+          const orig = await api.read(st.workspace, id)
+          if (orig.body) {
+            const blank = await api.read(st.workspace, created.id)
+            await api.write(st.workspace, created.id, orig.body, blank.mtime)
+          }
+        } catch (err) {
+          toast.erro(`A nota foi duplicada, mas não consegui copiar o texto: ${ipcError(err).message}`)
+        }
+        const w = created.width || node.width || node.measured?.width || NOTE_W
+        const h = created.height || node.height || node.measured?.height || NOTE_H
+        const pos = freeSpot(id, w, h)
+        useStore.getState().addNote({ ...created, width: w, height: h }, pos)
+        reveal(pos, w, h)
+      } catch (err) {
+        toast.erro(`Não consegui duplicar a nota: ${ipcError(err).message}`)
+      }
+    },
+    [freeSpot, reveal]
+  )
 
   const switchWorkspace = useCallback(
     async (name: string) => {
@@ -454,17 +711,23 @@ export default function App() {
       } catch (err) {
         // falhou: volta ao workspace anterior
         console.error(err)
-        window.alert(`Falha ao abrir "${name}": ${ipcError(err).message}`)
-        await loadWorkspace(s.workspace).catch(() => undefined)
+        toast.erro(`Falha ao abrir "${name}": ${ipcError(err).message}`)
+        await loadWorkspace(s.workspace).catch((e2) =>
+          toast.erro(`Não consegui voltar para "${s.workspace}": ${ipcError(e2).message}`)
+        )
       }
     },
     [loadWorkspace]
   )
 
   const refreshWorkspaces = useCallback(async () => {
-    const list = await window.canvas.ws.list()
-    const s = useStore.getState()
-    s.set({ workspaces: list.includes(s.workspace) ? list : [...list, s.workspace].sort() })
+    try {
+      const list = await window.canvas.ws.list()
+      const s = useStore.getState()
+      s.set({ workspaces: list.includes(s.workspace) ? list : [...list, s.workspace].sort() })
+    } catch (err) {
+      toast.erro(`Não consegui atualizar a lista de espaços de trabalho: ${ipcError(err).message}`)
+    }
   }, [])
 
   /** Cria (ou reabre) um workspace e passa a trabalhar nele. */
@@ -535,31 +798,30 @@ export default function App() {
       try {
         await loadWorkspace(list.find((w) => w !== name) ?? 'default')
       } catch (err) {
-        window.alert(`Falha ao abrir o espaço de trabalho: ${ipcError(err).message}`)
-        await loadWorkspace('default').catch(() => undefined)
+        toast.erro(`Falha ao abrir o espaço de trabalho: ${ipcError(err).message}`)
+        await loadWorkspace('default').catch((e2) =>
+          toast.erro(`Não consegui abrir "default": ${ipcError(e2).message}`)
+        )
       }
       await refreshWorkspaces()
     },
     [loadWorkspace, refreshWorkspaces]
   )
 
-  const onConnect = useCallback(
-    (c: Connection) => connect(c.source, c.target, c.sourceHandle ?? undefined, c.targetHandle ?? undefined),
-    [connect]
-  )
   const linkFrom = useStore((s) => s.linkFrom)
   const [nodeMenu, setNodeMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  const menuNodeType = useStore((s) => (nodeMenu ? s.nodes.find((n) => n.id === nodeMenu.id)?.type : undefined))
   const exitLink = useCallback(() => useStore.getState().set({ linkFrom: null }), [])
-  const onLinkClick = useCallback((id: string) => {
-    const st = useStore.getState()
-    const src = st.linkFrom
-    if (!src || src === id) return
-    const a = st.nodes.find((n) => n.id === src)
-    const b = st.nodes.find((n) => n.id === id)
-    if (!a || !b || (a.type === 'note' && b.type === 'note')) return
-    if (st.edges.some((e) => (e.source === src && e.target === id) || (e.source === id && e.target === src))) st.unlink(src, id)
-    else st.connect(src, id)
-  }, [])
+  const openEdgeMenu = useCallback((id: string, x: number, y: number) => setMenu({ id, x, y }), [])
+  const openNodeMenu = useCallback((id: string, x: number, y: number) => setNodeMenu({ id, x, y }), [])
+  const closeEdgeMenu = useCallback(() => setMenu(null), [])
+  const closeNodeMenu = useCallback(() => setNodeMenu(null), [])
+  const onPaneClick = useCallback(() => {
+    setMenu(null)
+    setNodeMenu(null)
+    exitLink()
+  }, [exitLink])
+  const onMoveStart = useCallback(() => setMenu(null), [])
   useEffect(() => {
     if (!linkFrom) return
     const onKey = (e: KeyboardEvent) => {
@@ -571,36 +833,38 @@ export default function App() {
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [linkFrom, exitLink])
-  const shownNodes = useMemo(
-    () => (linkFrom ? nodes.map((n) => (n.id === linkFrom ? { ...n, className: 'link-src' } : n)) : nodes),
-    [nodes, linkFrom]
-  )
   // vigia agentes Claude (estado, não lidas, avisos) mesmo fora do Modo Chat
   useChatMonitor(ready)
 
-  // atalhos: Ctrl+1 Canvas, Ctrl+2 Chat, Ctrl+K busca de agente (só no chat: no terminal é "apagar linha")
+  // atalhos: Ctrl+1 Canvas, Ctrl+2 Chat, Ctrl+K busca de agente (só no chat: no terminal é "apagar linha"), ? atalhos
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return
-      const st = useStore.getState()
-      if (e.key === '1' || e.key === '2') {
+      if (e.defaultPrevented) return
+      const mod = e.ctrlKey || e.metaKey
+      if (mod && !e.shiftKey && !e.altKey && (e.key === '1' || e.key === '2' || e.key === 'k' || e.key === 'K')) {
+        if (shouldIgnoreShortcut(e)) return
+        const st = useStore.getState()
+        if (e.key === '1' || e.key === '2') {
+          e.preventDefault()
+          e.stopPropagation()
+          st.setViewMode(e.key === '1' ? 'canvas' : 'chat')
+        } else if (st.viewMode === 'chat') {
+          e.preventDefault()
+          e.stopPropagation()
+          window.dispatchEvent(new CustomEvent('colmeia:focus-filter'))
+        }
+        return
+      }
+      if (!mod && !e.altKey && e.key === '?') {
+        if (shouldIgnoreShortcut(e)) return
         e.preventDefault()
         e.stopPropagation()
-        st.setViewMode(e.key === '1' ? 'canvas' : 'chat')
-      } else if ((e.key === 'k' || e.key === 'K') && st.viewMode === 'chat') {
-        e.preventDefault()
-        e.stopPropagation()
-        window.dispatchEvent(new CustomEvent('colmeia:focus-filter'))
+        setShortcutsOpen(true)
       }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
-
-  const minimapColor = useMemo(() => {
-    const map = new Map(presets.map((p) => [p.id, p.color]))
-    return (n: CanvasNode) => (n.type === 'note' ? '#e8b04a' : map.get(n.data.preset) ?? '#8b93a7')
-  }, [presets])
 
   return (
     <div className={`app${viewMode === 'chat' ? ' chat-mode' : ''}`}>
@@ -611,71 +875,37 @@ export default function App() {
         onCreateWorkspace={createWorkspace}
         onRenameWorkspace={renameWorkspace}
         onDeleteWorkspace={deleteWorkspace}
+        onShowShortcuts={openShortcuts}
       />
       <div className={`canvas${viewMode === 'chat' ? ' chat-on' : ''}`}>
         {ready && (
-          <ReactFlow<CanvasNode>
-            nodes={shownNodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            onlyRenderVisibleElements // card fora da tela desmonta o xterm; remonta com replay do daemon (TerminalNode ensure)
-            edgeTypes={edgeTypes}
-            defaultEdgeOptions={defaultEdgeOptions}
-            connectionMode={ConnectionMode.Loose}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
-            onConnect={onConnect}
-            onMoveEnd={scheduleSave}
-            minZoom={0.1}
-            maxZoom={2}
-            panOnScroll
-            zoomOnScroll={false}
-            zoomActivationKeyCode="Control"
-            panOnDrag={[1, 2]}
-            selectionOnDrag
-            selectionMode={SelectionMode.Partial}
-            selectionKeyCode={null}
-            multiSelectionKeyCode={['Control', 'Shift']}
-            deleteKeyCode={['Delete', 'Backspace']}
-            onSelectionStart={() => {
-              // tira o foco do terminal/nota: senão o Delete vai para o xterm e não para o canvas
-              if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-            }}
-            onBeforeDelete={async ({ nodes: sel, edges }) => {
-              // cards/notas fecham pelo próprio close() (mata o pty, salva a nota), igual ao X
-              if (sel.length) {
-                if (window.confirm(`Fechar ${sel.length} card(s) selecionado(s)?`))
-                  window.dispatchEvent(new CustomEvent('colmeia:close-nodes', { detail: sel.map((n) => n.id) }))
-                return false
-              }
-              return edges.length ? { nodes: [], edges } : false
-            }}
-            onEdgeContextMenu={(e, edge) => {
-              e.preventDefault()
-              setMenu({ id: edge.id, x: e.clientX, y: e.clientY })
-            }}
-            onPaneClick={() => { setMenu(null); setNodeMenu(null); exitLink() }}
-            onNodeClick={(_e, n) => onLinkClick(n.id)}
-            onNodeContextMenu={(e, n) => {
-              e.preventDefault()
-              setNodeMenu({ id: n.id, x: e.clientX, y: e.clientY })
-            }}
-            onMoveStart={() => setMenu(null)}
-            isValidConnection={(c) => {
-              const ns = useStore.getState().nodes
-              const a = ns.find((n) => n.id === c.source)
-              const b = ns.find((n) => n.id === c.target)
-              return !!a && !!b && !(a.type === 'note' && b.type === 'note')
-            }}
-            proOptions={{ hideAttribution: true }}
-            colorMode="dark"
-          >
-            <Background variant={BackgroundVariant.Dots} gap={28} size={1.4} color="#2b3140" />
-            <MiniMap<CanvasNode> pannable zoomable nodeColor={minimapColor} maskColor="#0b0d12cc" />
-            <Controls showInteractive={false} />
-          </ReactFlow>
+          <FlowCanvas
+            scheduleSave={scheduleSave}
+            onEdgeMenu={openEdgeMenu}
+            onNodeMenu={openNodeMenu}
+            onPaneClick={onPaneClick}
+            onMoveStart={onMoveStart}
+          />
         )}
-        {ready && nodes.length === 0 && (
+        {!ready && (
+          <div className={`boot${bootError ? ' boot-error' : ''}`} role={bootError ? 'alert' : 'status'}>
+            {bootError ? (
+              <>
+                <h2>Não consegui carregar o espaço de trabalho</h2>
+                <p>{bootError}</p>
+                <button className="primary" onClick={() => void boot()}>
+                  Tentar de novo
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="boot-spin spin" aria-hidden="true" />
+                <span>Carregando…</span>
+              </>
+            )}
+          </div>
+        )}
+        {ready && !hasNodes && (
           <div className="empty">
             <div className="empty-logo">
               <Logo size={46} />
@@ -688,24 +918,39 @@ export default function App() {
             <p className="hint">
               Botão do meio arrasta o fundo · Ctrl + roda dá zoom · botão esquerdo seleciona vários
             </p>
+            <p className="hint empty-shortcut-hint">
+              Pressione <kbd>?</kbd> para ver os atalhos de teclado
+            </p>
           </div>
         )}
         {viewMode === 'chat' && ready && <ChatView onOpenTerminal={openTerminal} />}
       </div>
       {linkFrom && <div className="link-banner">Clique nos cards para ligar · Esc para sair</div>}
-      {nodeMenu &&
-        (nodes.find((n) => n.id === nodeMenu.id)?.type === 'terminal' ? (
-          <CardMenu id={nodeMenu.id} x={nodeMenu.x} y={nodeMenu.y} onClose={() => setNodeMenu(null)} onRename={() => startCanvasRename(nodeMenu.id)} />
-        ) : (
-          <div className="edge-menu" style={{ left: nodeMenu.x, top: nodeMenu.y }} onMouseLeave={() => setNodeMenu(null)}>
-            <button onClick={() => { const rid = nodeMenu.id; setNodeMenu(null); setTimeout(() => startCanvasRename(rid), 80) }}>Renomear</button>
-            <button onClick={() => { useStore.getState().set({ linkFrom: nodeMenu.id }); setNodeMenu(null) }}>Criar link</button>
-            <div className="menu-sep" />
-            <button className="danger" onClick={() => { deleteCard(nodeMenu.id); setNodeMenu(null) }}>Fechar nota</button>
-          </div>
-        ))}
-      {menu && <EdgeMenu {...menu} onClose={() => setMenu(null)} />}
+      {nodeMenu && menuNodeType === 'terminal' && (
+        <CardMenu
+          id={nodeMenu.id}
+          x={nodeMenu.x}
+          y={nodeMenu.y}
+          onClose={closeNodeMenu}
+          onRename={() => startCanvasRename(nodeMenu.id)}
+        />
+      )}
+      {nodeMenu && menuNodeType === 'note' && (
+        <NoteMenu
+          id={nodeMenu.id}
+          x={nodeMenu.x}
+          y={nodeMenu.y}
+          onClose={closeNodeMenu}
+          onRename={() => startCanvasRename(nodeMenu.id)}
+          onDuplicate={() => void duplicateNote(nodeMenu.id)}
+          onLink={() => useStore.getState().set({ linkFrom: nodeMenu.id })}
+          onDelete={() => deleteCard(nodeMenu.id)}
+        />
+      )}
+      {menu && <EdgeMenu {...menu} onClose={closeEdgeMenu} />}
       <BroadcastBar />
+      {shortcutsOpen && <ShortcutsPanel onClose={closeShortcuts} />}
+      <Toasts />
       <ConfirmHost />
     </div>
   )

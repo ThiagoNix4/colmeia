@@ -303,7 +303,7 @@ func run_(argv []string) error {
 			fmt.Printf("%s %s %s%s\n", padEnd(mstr(pm, "id"), 20), padEnd(mstr(pm, "label"), 14), firstWord(cmdl), model)
 		}
 	case "preset":
-		use := "uso: colmeia preset new <título> --tool claude|opencode --model <m> [--worker] | preset rm <id> | preset reset <id>"
+		use := "uso: colmeia preset new <título> --tool claude|opencode|codex|gemini --model <m> [--worker] | preset rm <id> | preset reset <id>"
 		rest := strings.Join(p.pos[min(1, len(p.pos)):], " ")
 		switch {
 		case p.s(0) == "new" && len(p.pos) > 1:
@@ -379,6 +379,10 @@ func run_(argv []string) error {
 			list = "(ninguém)"
 		}
 		fmt.Printf("enviado para: %s\n", list)
+		for _, x := range asList(asMap(r)["failed"]) {
+			f := asMap(x)
+			fmt.Printf("falhou %s: %s\n", jsStr(f["id"]), jsStr(f["error"]))
+		}
 	case "read":
 		def := defaultLines
 		if truthy(flags["raw"]) {
@@ -410,7 +414,11 @@ func run_(argv []string) error {
 			s := int64(math.Round(sec))
 			switch st := mstr(x, "status"); st {
 			case "ok":
-				fmt.Printf("%s: ok após %ds\n", title, s)
+				if truthy(x["hibernated"]) {
+					fmt.Printf("%s: ok (hibernado) após %ds\n", title, s)
+				} else {
+					fmt.Printf("%s: ok após %ds\n", title, s)
+				}
 			case "error":
 				bad = true
 				ll := ""

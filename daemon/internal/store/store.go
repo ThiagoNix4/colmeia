@@ -1102,13 +1102,18 @@ func AddUserPreset(cur []Preset, title, tool, model string, worker bool) ([]Pres
 		cmd += " " + flag + " " + model
 	}
 	if worker {
-		if tool != "claude" {
-			return nil, Preset{}, errors.New("--worker só vale para --tool claude")
-		}
-		if model == "" {
-			cmd = strings.Replace(WorkerCommand("sonnet"), "--model sonnet", "", 1)
-		} else {
-			cmd = WorkerCommand(model)
+		switch tool {
+		case "claude":
+			if model == "" {
+				cmd = strings.Replace(WorkerCommand("sonnet"), "--model sonnet", "", 1)
+			} else {
+				cmd = WorkerCommand(model)
+			}
+		case "opencode":
+			// WORKER.md entra como instructions do opencode no buildSpawn (todo preset opencode
+			// que não é o Gerente já recebe as regras), então a flag é aceita sem alterar o comando.
+		default:
+			return nil, Preset{}, fmt.Errorf("--worker não é suportado para --tool %s (só vale para claude; no opencode o WORKER.md já entra sempre)", tool)
 		}
 	}
 	id := strings.Trim(slugRe.ReplaceAllString(strings.ToLower(title), "-"), "-")

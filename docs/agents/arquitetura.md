@@ -38,6 +38,6 @@ Toolbar `Canvas | Chat` (`viewMode` no store, salvo em `localStorage colmeia.vie
 - Single instance; segunda instância sai.
 - O autosave do renderer pode sobrescrever escrita externa → metadado novo vive no main, com índice próprio.
 - Eventos da CLI antes do workspace carregar vão para `pendingEvents`.
-- `fontReady` deve resolver antes do `pty.ensure`; xterm usa DOM (WebGL opt-in: `localStorage colmeia.webgl=1`).
+- `fontReady` deve resolver antes do `pty.ensure`; xterm usa WebGL no card ativo (opt-out: `localStorage colmeia.webgl=0`) e DOM nos demais/fallback (`src/xtermWebglFix.ts` corrige fonte/largura do atlas).
 - `loadWorkspace()` grava `state.json`; para varrer workspaces use `allCardIds()`.
 - Erros de IPC vêm embrulhados; `ipcError()` em `App.tsx` limpa.

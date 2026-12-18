@@ -360,10 +360,16 @@ func agentsCmd(flags map[string]any) {
 			strong = pick("paid", "free", "local", "?")
 		}
 		fmt.Printf("scout: %s\nverifier: %s\nworker: %s\nreviewer: %s\npolicy: %s\n", cheap, cheap, strong, strong, pol)
+		if truthy(flags["free"]) {
+			fmt.Println(freeModelsNote)
+		}
 		return
 	}
 	if len(sel) == 0 {
 		fmt.Printf("(nenhum agente)\npolicy: %s\n", pol)
+		if truthy(flags["free"]) {
+			fmt.Println(freeModelsNote)
+		}
 		return
 	}
 	var w [4]int
@@ -378,4 +384,9 @@ func agentsCmd(flags map[string]any) {
 		fmt.Printf("%s  %s  %s  %s  %s\n", padEnd(r[0], w[0]), padEnd(r[1], w[1]), padEnd(r[2], w[2]), padEnd(r[3], w[3]), r[4])
 	}
 	fmt.Printf("policy: %s\n", pol)
+	if truthy(flags["free"]) {
+		fmt.Println(freeModelsNote)
+	}
 }
+
+const freeModelsNote = "nota: modelos grátis podem ter limite de cota e falhar mesmo listados aqui"
