@@ -9,6 +9,13 @@ Feito para Linux (testado no Arch, Wayland/GNOME), com versão beta para Windows
 - Go 1.22+ (compila o daemon `colmeiad`)
 - Opcional: `claude` (Claude Code) e `opencode` no PATH
 
+## Novidades da 0.5.4
+- **Chat completo para agentes do opencode** e **seletor de modelo novo** (provedor, cartões de modelo, busca, esforço e velocidade).
+- **Barra de cima mais limpa** (sem medidores de uso e de memória) e ícones oficiais dos provedores.
+- **"Manter rodando e fechar"** corrigido no Windows: os agentes continuam vivos e o app fecha de verdade.
+
+Detalhes em [docs/dev/release-notes-0.5.4.md](docs/dev/release-notes-0.5.4.md).
+
 ## Novidades da 0.5.0
 - **Modo Chat:** converse com os agentes em balões, como num app de mensagens (botão "Canvas | Chat" na barra de cima).
 - **Responda perguntas do agente por botões**, pare o agente, troque o modelo, cole imagens e receba avisos quando ele terminar.
